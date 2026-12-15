@@ -4658,6 +4658,239 @@ def step_warm_proxy(http, asm, base_url):
 
 
 # ---------------------------------------------------------------------------
+# Check registry and selection wizard
+# ---------------------------------------------------------------------------
+# One registry drives both the interactive wizard and the --skip / --only
+# flags, so an interactive selection can always be reproduced on a command
+# line -- which matters when a run has to be repeated for a report or handed
+# to someone else.
+# ---------------------------------------------------------------------------
+
+# (id, group, label, description, enabled-by-default)
+CHECK_GROUPS = [
+    ("identity",      "Identity",      "Identity and privileges",
+     "WhoAmI, assigned and team-inherited roles, effective privilege set", True),
+    ("users",         "Identity",      "User directory",
+     "Enumerate systemusers; seeds the impersonation test", True),
+    ("impersonation", "Identity",      "Impersonation test",
+     "Can this identity execute as other users? One GET per candidate", True),
+
+    ("sensitive",     "Exposure",      "Sensitive platform tables",
+     "Secure configuration, plug-in assemblies, audit log, attachments, ...", True),
+    ("portal",        "Exposure",      "Power Pages / portal",
+     "Portal table permissions and site settings, if a portal is installed", True),
+    ("envvars",       "Exposure",      "Environment variables",
+     "Definitions and values, cross-checked for plaintext secrets", True),
+
+    ("attributes",    "Deep content",  "Column metadata",
+     "Credential-named columns across custom tables (one request per table)", True),
+    ("webresources",  "Deep content",  "Web resource source",
+     "Retrieve and scan custom JavaScript and HTML", True),
+    ("reports",       "Deep content",  "SSRS report definitions",
+     "Extract RDL and recover connection strings and embedded queries", True),
+    ("tracelogs",     "Deep content",  "Plug-in trace logs",
+     "Scan logged output for credentials and tokens", True),
+
+    ("access",        "Access",        "Access matrix",
+     "Live GET against every custom table; feeds the credential scan", True),
+    ("pivot",         "Access",        "Relationship traversal",
+     "Retry denied tables via $expand from readable related tables", True),
+
+    ("operations",    "Custom code",   "Operation authorisation matrix",
+     "Can this identity call each custom Action/Function? Actions never invoked", True),
+    ("implementation","Custom code",   "Implementation trace",
+     "Map each operation to its C# class and assembly, and whether source is readable", True),
+    ("probe",         "Custom code",   "Probe custom Functions",
+     "GET each unbound custom Function; 403/400/200 settles authorisation", True),
+
+    ("legacy",        "Surface",       "Legacy endpoints",
+     "2011 SOAP, OrganizationData.svc, earlier Web API versions", True),
+    ("orgs",          "Surface",       "Deployment discovery",
+     "Enumerate sibling organisations (reported, never accessed)", True),
+    ("anon",          "Surface",       "Anonymous baseline",
+     "Repeat core probes with no credentials and diff", True),
+]
+
+CHECK_IDS = [c[0] for c in CHECK_GROUPS]
+CHECK_BY_ID = {c[0]: c for c in CHECK_GROUPS}
+
+# Legacy flags map onto registry ids, so both routes stay in step.
+FLAG_TO_CHECK = {
+    "check_access": "access", "probe_functions": "probe",
+    "test_impersonation": "impersonation", "expand_pivot": "pivot",
+    "legacy_endpoints": "legacy", "discovery": "orgs", "anon_baseline": "anon",
+}
+DEEP_CHECKS = ("attributes", "webresources", "reports", "tracelogs")
+
+
+def print_check_list():
+    print("\nAvailable checks (use with --skip / --only, comma separated):\n")
+    group = None
+    for cid, grp, label, desc, _ in CHECK_GROUPS:
+        if grp != group:
+            group = grp
+            print("  %s" % grp.upper())
+        print("    %-15s %-32s %s" % (cid, label, desc))
+    print()
+
+
+def _parse_selection(text, count):
+    """Accepts '3', '3 7', '3,7', '3-6' and combinations."""
+    picked = set()
+    for token in re.split(r"[,\s]+", text.strip()):
+        if not token:
+            continue
+        m = re.match(r"^(\d+)-(\d+)$", token)
+        if m:
+            lo, hi = int(m.group(1)), int(m.group(2))
+            for n in range(min(lo, hi), max(lo, hi) + 1):
+                if 1 <= n <= count:
+                    picked.add(n)
+        elif token.isdigit():
+            n = int(token)
+            if 1 <= n <= count:
+                picked.add(n)
+        else:
+            raise ValueError(token)
+    return picked
+
+
+def run_wizard(enabled):
+    """
+    Interactive selection. Everything starts enabled; numbers toggle items off
+    (and back on). Returns the selected set, or None if the operator quit.
+    """
+    enabled = set(enabled)
+    while True:
+        print("\n" + "=" * 70)
+        print("  Select checks to run")
+        print("=" * 70)
+        group = None
+        for i, (cid, grp, label, desc, _) in enumerate(CHECK_GROUPS, 1):
+            if grp != group:
+                group = grp
+                print("\n  %s" % grp.upper())
+            print("   %2d  [%s]  %-32s %s"
+                  % (i, "x" if cid in enabled else " ", label, desc[:46]))
+        print("\n  %d of %d selected" % (len(enabled), len(CHECK_GROUPS)))
+        print("  Toggle with numbers (e.g. '3 7' or '7-10').  "
+              "a = all,  n = none,  l = list ids")
+        print("  Enter = run,  q = quit")
+
+        try:
+            choice = input("\n  > ").strip()
+        except (EOFError, KeyboardInterrupt):
+            print("\n  Cancelled.")
+            return None
+
+        if not choice:
+            if not enabled:
+                print("\n  Nothing selected -- choose at least one check, or q to quit.")
+                continue
+            return enabled
+        low = choice.lower()
+        if low in ("q", "quit", "exit"):
+            return None
+        if low in ("a", "all"):
+            enabled = set(CHECK_IDS)
+            continue
+        if low in ("n", "none"):
+            enabled = set()
+            continue
+        if low in ("l", "list"):
+            print_check_list()
+            continue
+        try:
+            for n in _parse_selection(choice, len(CHECK_GROUPS)):
+                cid = CHECK_GROUPS[n - 1][0]
+                enabled.discard(cid) if cid in enabled else enabled.add(cid)
+        except ValueError as e:
+            print("\n  Not a number or range: %s" % e)
+
+
+def equivalent_command(args, enabled):
+    """The command line that reproduces this selection, for the report trail."""
+    skipped = [c for c in CHECK_IDS if c not in enabled]
+    parts = ["python3 dataverse_recon.py", "--base-url %s" % args.base_url]
+    if args.proxy:
+        parts.append("--proxy %s" % args.proxy)
+    if args.cookie_file:
+        parts.append("--cookie-file %s" % args.cookie_file)
+    elif args.cookie:
+        parts.append("--cookie '...'")
+    elif args.token:
+        parts.append("--token '...'")
+    elif args.username:
+        parts.append("--username %s --password '...'" % args.username)
+    parts.append("--all")
+    if skipped:
+        parts.append("--skip %s" % ",".join(skipped))
+    if args.html:
+        parts.append("--html")
+    parts.append("--out-dir %s" % args.out_dir)
+    return " \\\n    ".join(parts)
+
+
+def resolve_checks(args):
+    """
+    Produces the final enabled set from: the legacy flags, --all, --wizard,
+    --only and --skip. Returns None if the operator quit the wizard.
+    """
+    if args.all or args.wizard:
+        enabled = set(CHECK_IDS)
+    else:
+        enabled = set()
+        for flag, cid in FLAG_TO_CHECK.items():
+            if getattr(args, flag, False):
+                enabled.add(cid)
+        if args.deep:
+            enabled.update(DEEP_CHECKS)
+        # These run by default because they are cheap and foundational.
+        enabled.update(("identity", "users", "sensitive", "portal", "envvars",
+                        "operations", "implementation"))
+        if args.skip_users:
+            enabled.discard("users")
+        if args.skip_env_vars:
+            enabled.discard("envvars")
+
+    if args.only:
+        wanted = {t.strip() for t in args.only.split(",") if t.strip()}
+        unknown = wanted - set(CHECK_IDS)
+        if unknown:
+            print("[!] Unknown check id(s) in --only: %s" % ", ".join(sorted(unknown)),
+                  file=sys.stderr)
+            print_check_list()
+            sys.exit(2)
+        enabled &= wanted
+    if args.skip:
+        unwanted = {t.strip() for t in args.skip.split(",") if t.strip()}
+        unknown = unwanted - set(CHECK_IDS)
+        if unknown:
+            print("[!] Unknown check id(s) in --skip: %s" % ", ".join(sorted(unknown)),
+                  file=sys.stderr)
+            print_check_list()
+            sys.exit(2)
+        enabled -= unwanted
+
+    if args.wizard:
+        if not sys.stdin.isatty():
+            print("[!] --wizard needs an interactive terminal; running with the full "
+                  "selection instead.", file=sys.stderr)
+        else:
+            enabled = run_wizard(enabled)
+            if enabled is None:
+                return None
+
+    # Keep the legacy flags consistent, since the steps still read them.
+    for flag, cid in FLAG_TO_CHECK.items():
+        setattr(args, flag, cid in enabled)
+    args.deep = any(c in enabled for c in DEEP_CHECKS)
+    args.skip_users = "users" not in enabled
+    args.skip_env_vars = "envvars" not in enabled
+    return enabled
+
+
+# ---------------------------------------------------------------------------
 # Self-test
 # ---------------------------------------------------------------------------
 # Fixtures for the credential detector, runnable offline with --self-test. The
@@ -4785,7 +5018,8 @@ def build_arg_parser():
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 
     t = ap.add_argument_group("target")
-    t.add_argument("--base-url", required="--self-test" not in sys.argv, help="e.g. https://host/OrgName")
+    t.add_argument("--base-url",
+                   required=not {"--self-test", "--list-checks"} & set(sys.argv), help="e.g. https://host/OrgName")
     t.add_argument("--out-dir", default="assessment_output",
                    help="Output directory (default: assessment_output)")
     t.add_argument("--allowed-hosts", metavar="HOST1,HOST2",
@@ -4863,6 +5097,16 @@ def build_arg_parser():
                         "authenticated run")
     c.add_argument("--skip-users", action="store_true", help="Skip user directory enumeration")
     c.add_argument("--skip-env-vars", action="store_true", help="Skip environment variables")
+    c.add_argument("--wizard", action="store_true",
+                   help="Choose interactively which checks to run. Everything starts enabled; "
+                        "toggle items off by number. Prints the equivalent command line so the "
+                        "selection can be reproduced non-interactively.")
+    c.add_argument("--skip", metavar="ID1,ID2",
+                   help="Skip these checks by id (see --list-checks)")
+    c.add_argument("--only", metavar="ID1,ID2",
+                   help="Run only these checks by id (see --list-checks)")
+    c.add_argument("--list-checks", action="store_true",
+                   help="List every check id and exit")
     c.add_argument("--all", action="store_true",
                    help="Enable every check: --check-access --probe-functions "
                         "--test-impersonation --deep --expand-pivot --legacy-endpoints "
@@ -4890,9 +5134,12 @@ def build_arg_parser():
 
 
 def main():
-    # --self-test needs no target, so it is handled before --base-url is enforced.
+    # These need no target, so they are handled before --base-url is enforced.
     if "--self-test" in sys.argv:
         sys.exit(run_self_test())
+    if "--list-checks" in sys.argv:
+        print_check_list()
+        sys.exit(0)
 
     args = build_arg_parser().parse_args()
 
@@ -4904,6 +5151,11 @@ def main():
 
     if args.warm_proxy:
         args.request_skeletons = True
+
+    enabled_checks = resolve_checks(args)
+    if enabled_checks is None:
+        print("[*] Cancelled; nothing was sent to the target.")
+        sys.exit(0)
 
     cookie_string = args.cookie
     if args.cookie_file:
@@ -4966,12 +5218,20 @@ def main():
     else:
         print("[*] Auth          : none set (proxy auto-auth or anonymous)")
 
+    skipped_checks = [c for c in CHECK_IDS if c not in enabled_checks]
+    print("[*] Checks        : %d of %d enabled%s"
+          % (len(enabled_checks), len(CHECK_IDS),
+             (" -- skipping %s" % ", ".join(skipped_checks)) if skipped_checks else ""))
+    if args.wizard:
+        print("\n[*] Reproduce this run non-interactively with:\n\n    %s\n"
+              % equivalent_command(args, enabled_checks))
+
     # --- discovery -------------------------------------------------------
     step_service_document(http, asm, base_url)
     operations = step_metadata_operations(http, asm, base_url, custom_prefixes)
     custom_entities = step_entity_definitions(http, asm, base_url)
 
-    if args.deep:
+    if "attributes" in enabled_checks:
         step_attribute_metadata(http, asm, base_url, custom_entities, args.attr_limit)
     else:
         print("\n[4/14] Attribute metadata ... SKIPPED (pass --deep to enable)")
@@ -4997,12 +5257,15 @@ def main():
                 "highest-impact check in the tool and is recommended for any engagement where "
                 "privilege escalation is in scope.")
 
-    step_roles_and_privileges(http, asm, base_url)
+    if "identity" in enabled_checks:
+        step_roles_and_privileges(http, asm, base_url)
 
     # --- exposure --------------------------------------------------------
-    step_sensitive_tables(http, asm, base_url, SENSITIVE_TABLES, 3, 9,
-                          "Sensitive platform table exposure")
-    step_portal_check(http, asm, base_url, 5)
+    if "sensitive" in enabled_checks:
+        step_sensitive_tables(http, asm, base_url, SENSITIVE_TABLES, 3, 9,
+                              "Sensitive platform table exposure")
+    if "portal" in enabled_checks:
+        step_portal_check(http, asm, base_url, 5)
 
     if args.skip_env_vars:
         print("\n[11/14] Environment variables ... SKIPPED (--skip-env-vars)")
@@ -5012,11 +5275,16 @@ def main():
         step_environment_variables(http, asm, base_url)
 
     # --- deep content ----------------------------------------------------
-    if args.deep:
+    deep_selected = [c for c in ("webresources", "reports", "tracelogs")
+                     if c in enabled_checks]
+    if deep_selected:
         print("\n[*] Deep content probes ...")
-        step_web_resources(http, asm, base_url, args.deep_limit)
-        step_report_definitions(http, asm, base_url, args.deep_limit)
-        step_trace_logs(http, asm, base_url, args.deep_limit)
+        if "webresources" in enabled_checks:
+            step_web_resources(http, asm, base_url, args.deep_limit)
+        if "reports" in enabled_checks:
+            step_report_definitions(http, asm, base_url, args.deep_limit)
+        if "tracelogs" in enabled_checks:
+            step_trace_logs(http, asm, base_url, args.deep_limit)
         step_blob_columns(http, asm, base_url, custom_entities, 25)
     else:
         for cid, label in (("EXPO-007", "Web resource source retrieval"),
@@ -5050,7 +5318,12 @@ def main():
         asm.add("AUTHZ-004", ST_SKIPPED,
                 "Relationship traversal testing was not requested (--expand-pivot).")
 
-    auth_rows = step_operation_authorization(http, asm, base_url, operations)
+    auth_rows = []
+    if "operations" in enabled_checks:
+        auth_rows = step_operation_authorization(http, asm, base_url, operations)
+    else:
+        asm.add("SURF-003", ST_SKIPPED, "The operation authorisation matrix was deselected.")
+        asm.add("SURF-002", ST_SKIPPED, "Custom API execute privileges were not assessed.")
 
     # The probe refines Function verdicts from inference to observation, so the
     # implementation trace runs after it -- otherwise its summary would describe
@@ -5062,9 +5335,11 @@ def main():
         print("        Actions are assessed from the privilege model either way; Functions "
               "stay UNDETERMINED without it.")
 
-    if auth_rows:
+    if auth_rows and "implementation" in enabled_checks:
         step_operation_implementation(http, asm, base_url,
                                       asm.inventory.get("operation_authorization") or auth_rows)
+    elif "implementation" not in enabled_checks:
+        asm.add("SURF-004", ST_SKIPPED, "The implementation trace was deselected.")
 
     # --- alternate surface -----------------------------------------------
     if args.legacy_endpoints:
@@ -5121,6 +5396,8 @@ def main():
         "tool": TOOL_NAME, "version": TOOL_VERSION, "base_url": base_url,
         "started": asm.started.isoformat(), "duration_seconds": round(elapsed, 1),
         "requests": http.request_count, "identity": asm.identity,
+        "checks_enabled": sorted(enabled_checks),
+        "checks_skipped": sorted(c for c in CHECK_IDS if c not in enabled_checks),
         "risk_posture": asm.risk_posture()[0],
         "severity_counts": dict(asm.severity_counts()),
         "results": [{k: v for k, v in r.items() if k != "evidence"} for r in asm.results],
