@@ -861,6 +861,36 @@ _check(
 )
 
 _check(
+    "SURF-004", "Implementation source retrievable for custom operations",
+    "Source Code Disclosure", "INFO",
+    "Traces each custom operation to the code that implements it, by joining the "
+    "SDK message registered for the operation to its plug-in step, plug-in type "
+    "and containing assembly, then testing whether the assembly\'s compiled "
+    "bytes are retrievable. Entirely GET.",
+    "A custom Function or Action is a black box until its implementation is "
+    "known. Where the assembly is readable, it decompiles to near-original C# "
+    "source, which answers the questions that actually decide whether the "
+    "operation is safe: does it run in the caller\'s context or as SYSTEM, does "
+    "it re-check the caller\'s authorisation for the work it performs, does it "
+    "validate its inputs, and does it carry an embedded credential. An "
+    "operation that is both callable by the tested identity and whose source is "
+    "retrievable needs no guesswork at all.",
+    "No impact from the mapping itself. Where source is retrievable this is "
+    "reported separately as plug-in assembly disclosure; the value here is "
+    "knowing which operation each exposed assembly implements, so that review "
+    "effort goes to the code behind operations the identity can actually reach.",
+    "Restrict read access to the plug-in registration tables and to "
+    "pluginassemblies, so that custom operations cannot be reverse engineered "
+    "from the environment itself. Where an operation is intentionally reachable, "
+    "ensure its implementation re-validates the caller rather than relying on "
+    "the registration being unreadable.",
+    [("Register a plug-in",
+      "https://learn.microsoft.com/power-apps/developer/data-platform/register-plug-in"),
+     ("Create and use Custom APIs",
+      "https://learn.microsoft.com/power-apps/developer/data-platform/custom-api")], None,
+)
+
+_check(
     "SURF-002", "Custom API callable without a gating privilege",
     "Access Control", "HIGH",
     "Reads the customapis table, which records for each Custom API whether it is "
@@ -1158,11 +1188,29 @@ def looks_like_config_key(text):
     return True
 
 
+# Columns the platform adds to every row. They are never the secret, and
+# counting them was what previously made real configuration rows look "too wide
+# to be a configuration table" -- Dataverse returns the full physical row unless
+# a $select narrows it.
+DATAVERSE_SYSTEM_COLUMNS = frozenset((
+    "createdon", "modifiedon", "overriddencreatedon", "importsequencenumber",
+    "versionnumber", "timezoneruleversionnumber", "utcconversiontimezonecode",
+    "statecode", "statuscode", "exchangerate", "processid", "stageid",
+    "traversedpath", "entityimage_timestamp", "entityimage_url", "entityimageid",
+))
+
 def detect_key_value_secrets(record, source, context, record_id=""):
     """
     Finds the key/value shape and pairs across it. Returns (findings, consumed),
     where consumed is the set of columns already accounted for so the generic
     content scan does not re-report the label as a finding of its own.
+
+    Row width is deliberately NOT used to reject a record. Precision comes from
+    the pairing instead: where the row has a value-shaped column, the credential
+    label is paired only with that, however many other columns ride along. Only
+    the fallback -- a row with no obviously value-shaped column -- is restricted
+    to narrow rows, because that is the branch that would otherwise pair a label
+    against every column of a wide business table.
     """
     findings = []
     consumed = set()
@@ -1171,41 +1219,43 @@ def detect_key_value_secrets(record, source, context, record_id=""):
 
     plain = {k: v for k, v in record.items()
              if not k.startswith("@") and not (k.startswith("_") and k.endswith("_value"))}
-    if len(plain) > 25:
-        return findings, consumed  # too wide to be a configuration table
+    business = {k: v for k, v in plain.items()
+                if k.lower() not in DATAVERSE_SYSTEM_COLUMNS}
 
     def hinted(col, hints):
         lc = col.lower()
         return any(h in lc for h in hints)
 
-    key_cols = [c for c, v in plain.items()
+    key_cols = [c for c, v in business.items()
                 if isinstance(v, str) and hinted(c, KEY_COLUMN_HINTS)
                 and not hinted(c, DESCRIPTIVE_COLUMN_HINTS)]
-    # Primary-key and lookup GUID columns are never the secret, and a table named
-    # like "...configuration..." would otherwise make its own id column match.
-    value_cols = [c for c in plain
+    value_cols = [c for c in business
                   if hinted(c, VALUE_COLUMN_HINTS)
                   and not hinted(c, DESCRIPTIVE_COLUMN_HINTS)
                   and not c.lower().endswith("id")]
 
+    reported = set()
     for kc in key_cols:
-        label = plain[kc]
+        label = business[kc]
         if not looks_like_config_key(label) or not is_secret_field_name(label):
             continue
 
-        # Prefer explicitly value-shaped columns; fall back to any other
-        # non-descriptive string column in the same row.
+        # A key/value table has a value-shaped column by definition. Without one,
+        # this is some other record that merely happens to carry a
+        # credential-sounding string -- a plug-in class named
+        # "...PortalPasswordReset", say -- and pairing it against whatever other
+        # columns exist produces noise, not findings.
         carriers = [c for c in value_cols if c != kc]
-        if not carriers:
-            carriers = [c for c, v in plain.items()
-                        if c != kc and isinstance(v, (str, int, float))
-                        and not hinted(c, DESCRIPTIVE_COLUMN_HINTS)
-                        and not c.lower().endswith("id")]
 
         for vc in carriers:
-            val = plain.get(vc)
+            val = business.get(vc)
             if val in (None, "", [], {}):
                 continue
+            # A row may carry the same label in more than one column (a primary
+            # name field alongside the key field); report each value once.
+            if vc in reported:
+                continue
+            reported.add(vc)
             val_str = val if isinstance(val, str) else json.dumps(val, default=str)
             consumed.add(kc)
             consumed.add(vc)
@@ -1825,9 +1875,14 @@ def step_attribute_metadata(http, asm, base_url, custom_entities, limit):
     this locates credential-bearing columns across the whole custom schema --
     including on tables the tested identity cannot read.
     """
-    targets = custom_entities[:limit]
-    banner(4, 14, "Attribute metadata -- credential-bearing column discovery (%d table(s))"
-           % len(targets))
+    ordered = sorted(custom_entities, key=config_table_priority)
+    targets = ordered if limit in (0, None) else ordered[:limit]
+    skipped = len(ordered) - len(targets)
+    banner(4, 14, "Attribute metadata -- credential-bearing column discovery (%d of %d table(s))"
+           % (len(targets), len(ordered)))
+    if skipped:
+        print("    NOTE: %d table(s) not analysed (--attr-limit %d). Config-sounding names were "
+              "prioritised; pass --attr-limit 0 for all." % (skipped, limit))
     if not targets:
         asm.add("DISC-003", ST_SKIPPED, "No custom tables were available to enumerate.")
         return []
@@ -1866,10 +1921,13 @@ def step_attribute_metadata(http, asm, base_url, custom_entities, limit):
                            "status": 200, "note": "%s (%s)" % (f["Attribute"], f["AttributeType"])}
                           for f in flagged[:25]])
     else:
-        print("    No credential-named columns found across the sampled tables.")
-        asm.add("DISC-003", ST_PASS,
-                "No column names matching credential keywords were found across %d sampled "
-                "custom table(s)." % len(targets))
+        print("    No credential-named columns found across the analysed tables.")
+        detail = ("No column names matching credential keywords were found across %d custom "
+                  "table(s)." % len(targets))
+        if skipped:
+            detail += (" %d further table(s) were not analysed because of the configured limit, "
+                       "so this is not a complete result." % skipped)
+        asm.add("DISC-003", ST_THROTTLED if skipped else ST_PASS, detail)
 
     # File and Image columns are downloadable blobs and are worth listing.
     blobs = [a for a in all_attrs if a["AttributeType"] in ("File", "Image")]
@@ -2440,6 +2498,24 @@ def step_blob_columns(http, asm, base_url, entities, limit):
 # Access matrix
 # ---------------------------------------------------------------------------
 
+CONFIG_TABLE_NAME_HINTS = (
+    "config", "setting", "parameter", "param", "credential", "secret", "integration",
+    "connection", "endpoint", "apikey", "token", "auth", "property", "environment",
+    "global", "option", "preference", "constant", "lookup", "registry", "vault",
+)
+
+
+def config_table_priority(entity):
+    """
+    Orders tables so that anything whose NAME suggests configuration is analysed
+    first. Where a cap applies it should fall on the least interesting tables,
+    not on whichever ones the metadata endpoint happened to return last.
+    """
+    name = ("%s %s" % (entity.get("LogicalName", ""),
+                       entity.get("DisplayName", ""))).lower()
+    return 0 if any(h in name for h in CONFIG_TABLE_NAME_HINTS) else 1
+
+
 def has_key_value_shape(records):
     """
     Decides whether a table is a key/value configuration table, from the records
@@ -2452,9 +2528,8 @@ def has_key_value_shape(records):
         if not isinstance(rec, dict):
             continue
         plain = [c for c in rec
-                 if not c.startswith("@") and not (c.startswith("_") and c.endswith("_value"))]
-        if len(plain) > 25:
-            continue
+                 if not c.startswith("@") and not (c.startswith("_") and c.endswith("_value"))
+                 and c.lower() not in DATAVERSE_SYSTEM_COLUMNS]
         has_key = any(any(h in c.lower() for h in KEY_COLUMN_HINTS)
                       and not c.lower().endswith("id")
                       and isinstance(rec.get(c), str) for c in plain)
@@ -2465,17 +2540,20 @@ def has_key_value_shape(records):
     return False
 
 
-def step_entity_access(http, asm, base_url, custom_entities, top, config_top=500):
+def step_entity_access(http, asm, base_url, custom_entities, top, config_top=500,
+                       force_tables=()):
     banner(12, 14, "Access matrix -- live GET against %d custom table(s), $top=%d"
            % (len(custom_entities), top))
     rows = []
     for e in custom_entities:
         ln = e["LogicalName"]
         eset = e.get("EntitySetName") or "%ss" % ln
-        res = http.get(api(base_url, "%s?$top=%d" % (eset, top)), timeout=45)
+        res = http.get(api(base_url, "%s?$top=%d&$count=true" % (eset, top)), timeout=45)
         records = []
+        total_rows = None
         if res["status"] == 200 and isinstance(res["body"], dict):
             records = res["body"].get("value", []) or []
+            total_rows = res["body"].get("@odata.count")
 
         if res["error"]:
             word, accessible = "ERROR (%s)" % res["error"][:60], False
@@ -2493,14 +2571,30 @@ def step_entity_access(http, asm, base_url, custom_entities, top, config_top=500
         print("    %-44s %s" % ("%s (%s)" % (ln, eset), word))
 
         deepened = False
-        if accessible and records and has_key_value_shape(records) and config_top > len(records):
-            deep = http.get_all(api(base_url, "%s?$top=%d" % (eset, config_top)),
-                                max_pages=3, timeout=60)
-            if deep["status"] == 200 and len(deep.get("rows", [])) > len(records):
-                records = deep["rows"]
-                deepened = True
-                print("        configuration table shape detected -- read %d row(s) in full"
-                      % len(records))
+        deep_reason = ""
+        if accessible and records and config_top > len(records):
+            forced = ln in force_tables or eset in force_tables
+            if forced:
+                deep_reason = "requested with --tables"
+            elif has_key_value_shape(records):
+                deep_reason = "key/value configuration shape"
+            elif config_table_priority(e) == 0:
+                deep_reason = "table name suggests configuration"
+            else:
+                # Any credential signal at all in the sample justifies reading the
+                # rest: the sample is 10 rows of a table that may hold thousands.
+                for rec in records:
+                    if walk_for_secrets(rec, "probe", ln):
+                        deep_reason = "credential signal in the sample"
+                        break
+
+            if deep_reason:
+                deep = http.get_all(api(base_url, "%s?$top=%d" % (eset, config_top)),
+                                    max_pages=5, timeout=90)
+                if deep["status"] == 200 and len(deep.get("rows", [])) > len(records):
+                    records = deep["rows"]
+                    deepened = True
+                    print("        %s -- read %d row(s) in full" % (deep_reason, len(records)))
 
         for rec in records:
             asm.secrets.extend(walk_for_secrets(rec, "entity", ln, record_id_of(rec)))
@@ -2508,26 +2602,45 @@ def step_entity_access(http, asm, base_url, custom_entities, top, config_top=500
         rows.append({"LogicalName": ln, "EntitySetName": eset,
                      "StatusCode": res["status"], "Accessible": accessible,
                      "Throttled": res["throttled"], "SampleCount": len(records),
-                     "ConfigTable": deepened, "Error": res["error"],
+                     "TotalRows": total_rows if total_rows is not None else "",
+                     "Coverage": ("all" if (total_rows is not None and len(records) >= total_rows)
+                                  else ("%d of %s" % (len(records), total_rows)
+                                        if total_rows is not None else "unknown")),
+                     "DeepReadReason": deep_reason, "ConfigTable": deepened,
+                     "Error": res["error"],
                      # Only a slice is kept as report evidence; every row was scanned.
                      "Records": records[:25]})
 
     write_json(rows, os.path.join(asm.out_dir, "entity_access_matrix.json"))
     write_csv(rows, os.path.join(asm.out_dir, "entity_access_matrix.csv"),
               ["LogicalName", "EntitySetName", "StatusCode", "Accessible", "Throttled",
-               "SampleCount", "ConfigTable", "Error"])
+               "SampleCount", "TotalRows", "Coverage", "DeepReadReason", "ConfigTable",
+               "Error"])
 
     accessible = [r for r in rows if r["Accessible"]]
     throttled = [r for r in rows if r["Throttled"]]
     with_data = [r for r in accessible if r["SampleCount"] > 0]
+    partial = [r for r in accessible
+               if isinstance(r.get("TotalRows"), int) and r["SampleCount"] < r["TotalRows"]]
+    if partial:
+        print("    NOTE: %d readable table(s) were only sampled, not read in full:" % len(partial))
+        for r in sorted(partial, key=lambda x: -x["TotalRows"])[:10]:
+            print("        %-38s %s row(s) read of %s"
+                  % (r["LogicalName"][:38], r["SampleCount"], r["TotalRows"]))
+        print("        Raise --access-top, or name them with --tables, to read these in full.")
     print("    --> %d/%d readable, %d returned data, %d inconclusive (throttled)"
           % (len(accessible), len(rows), len(with_data), len(throttled)))
 
-    asm.add("AUTHZ-005", ST_INFO,
-            "%d of %d custom tables are readable by the tested identity; %d returned data in the "
-            "sample. Each readable table should be checked against the identity's business need."
-            % (len(accessible), len(rows), len(with_data)),
-            affected=[r["LogicalName"] for r in accessible])
+    detail = ("%d of %d custom tables are readable by the tested identity; %d returned data in "
+              "the sample. Each readable table should be checked against the identity's business "
+              "need." % (len(accessible), len(rows), len(with_data)))
+    if partial:
+        detail += (" %d readable table(s) hold more rows than were retrieved, so credential "
+                   "detection over their contents is incomplete; the Coverage column records "
+                   "how much of each was read." % len(partial))
+    asm.add("AUTHZ-005", ST_INFO, detail,
+            affected=["%s (%s)" % (r["LogicalName"], r.get("Coverage", "unknown"))
+                      for r in accessible])
     if throttled:
         asm.add("CFG-002", ST_THROTTLED,
                 "%d table(s) could not be assessed because service protection limits were reached "
@@ -2811,6 +2924,169 @@ PROBE_MEANING = {
 }
 
 
+def step_operation_implementation(http, asm, base_url, auth_rows):
+    """
+    Resolves each custom operation to the C# that implements it.
+
+    A custom Function is in practice always a Custom API, and Custom APIs are
+    implemented by a plug-in -- a compiled .NET assembly stored in the
+    environment. The chain is:
+
+        sdkmessage.name (== the operation's unique name)
+          -> sdkmessageprocessingstep._sdkmessageid_value
+          -> _plugintypeid_value
+          -> plugintype.typename + _pluginassemblyid_value
+          -> pluginassembly.name, and whether its content is retrievable
+
+    Every link can be denied independently, so the result records which link
+    broke rather than reporting "no implementation" when the truth is "could
+    not look".
+    """
+    print("\n[*] Resolving custom operation implementations ...")
+    names = sorted({r["Name"] for r in auth_rows})
+    if not names:
+        asm.add("SURF-004", ST_SKIPPED, "No custom operations were available to trace.")
+        return []
+
+    def or_filter(field, values, quoted=True):
+        parts = ["%s eq %s" % (field, ("'%s'" % v) if quoted else v) for v in values]
+        return quote(" or ".join(parts), safe=" eq'_or")
+
+    broke = None
+
+    msgs = http.get_all(api(base_url, "sdkmessages?$select=name,sdkmessageid&$filter=%s"
+                            % or_filter("name", names[:40])), max_pages=3)
+    if msgs["status"] != 200:
+        broke = "sdkmessages returned %s" % status_word(msgs)
+        msg_rows = []
+    else:
+        msg_rows = msgs.get("rows", [])
+    msg_by_id = {m["sdkmessageid"]: m.get("name") for m in msg_rows if m.get("sdkmessageid")}
+    print("    %d SDK message(s) matched the custom operation names" % len(msg_by_id))
+
+    steps_by_msg = {}
+    if msg_by_id:
+        st = http.get_all(api(base_url, "sdkmessageprocessingsteps?$select=name,stage,mode,"
+                                        "_sdkmessageid_value,_plugintypeid_value&$filter=%s"
+                              % or_filter("_sdkmessageid_value", list(msg_by_id)[:40],
+                                          quoted=False)), max_pages=3)
+        if st["status"] != 200:
+            broke = broke or "sdkmessageprocessingsteps returned %s" % status_word(st)
+        else:
+            for row in st.get("rows", []):
+                mid = row.get("_sdkmessageid_value")
+                if mid:
+                    steps_by_msg.setdefault(mid, []).append(row)
+            print("    %d plug-in step(s) registered against those messages"
+                  % sum(len(v) for v in steps_by_msg.values()))
+
+    type_ids = {r.get("_plugintypeid_value") for v in steps_by_msg.values() for r in v
+                if r.get("_plugintypeid_value")}
+    types = {}
+    if type_ids:
+        pt = http.get_all(api(base_url, "plugintypes?$select=plugintypeid,typename,friendlyname,"
+                                        "assemblyname,_pluginassemblyid_value&$filter=%s"
+                              % or_filter("plugintypeid", list(type_ids)[:40], quoted=False)),
+                          max_pages=3)
+        if pt["status"] != 200:
+            broke = broke or "plugintypes returned %s" % status_word(pt)
+        else:
+            types = {r["plugintypeid"]: r for r in pt.get("rows", []) if r.get("plugintypeid")}
+            print("    %d plug-in type(s) resolved" % len(types))
+
+    asm_ids = {t.get("_pluginassemblyid_value") for t in types.values()
+               if t.get("_pluginassemblyid_value")}
+    assemblies = {}
+    for aid in list(asm_ids)[:25]:
+        meta = http.get(api(base_url, "pluginassemblies(%s)?$select=name,version,isolationmode"
+                            % aid), timeout=30)
+        entry = {"name": None, "retrievable": "unknown", "bytes": 0}
+        if meta["status"] == 200 and isinstance(meta["body"], dict):
+            entry["name"] = meta["body"].get("name")
+            entry["version"] = meta["body"].get("version")
+            # The question that matters: are the compiled bytes readable?
+            content = http.get(api(base_url, "pluginassemblies(%s)?$select=content" % aid),
+                               timeout=60)
+            if content["status"] == 200 and isinstance(content["body"], dict) \
+                    and content["body"].get("content"):
+                entry["retrievable"] = "yes"
+                entry["bytes"] = len(content["body"]["content"])
+            elif content["status"] in (401, 403):
+                entry["retrievable"] = "no"
+        elif meta["status"] in (401, 403):
+            entry["retrievable"] = "no"
+            broke = broke or "pluginassemblies returned %s" % status_word(meta)
+        assemblies[aid] = entry
+
+    rows = []
+    name_to_msgid = {v: k for k, v in msg_by_id.items()}
+    for entry in auth_rows:
+        op = entry["Name"]
+        mid = name_to_msgid.get(op)
+        impl, assembly_name, retrievable = "", "", "unknown"
+
+        for step_row in steps_by_msg.get(mid, []):
+            t = types.get(step_row.get("_plugintypeid_value"))
+            if not t:
+                continue
+            impl = t.get("typename") or t.get("friendlyname") or ""
+            a = assemblies.get(t.get("_pluginassemblyid_value")) or {}
+            assembly_name = a.get("name") or t.get("assemblyname") or ""
+            retrievable = a.get("retrievable", "unknown")
+            break
+
+        if not impl:
+            if broke:
+                impl, retrievable = "(not resolved)", "unknown"
+            elif mid is None:
+                impl = "(no SDK message -- likely a classic Process Action)"
+                retrievable = "n/a"
+            else:
+                impl = "(no plug-in step registered)"
+                retrievable = "n/a"
+
+        entry["ImplementedBy"] = impl
+        entry["Assembly"] = assembly_name
+        entry["SourceRetrievable"] = retrievable
+        rows.append(entry)
+
+        marker = "[!]" if retrievable == "yes" else "   "
+        print("    %s %-36s %-40s source: %s"
+              % (marker, op[:36], impl[:40], retrievable))
+
+    write_json(rows, os.path.join(asm.out_dir, "operation_authorization.json"))
+    write_csv(rows, os.path.join(asm.out_dir, "operation_authorization.csv"),
+              ["Name", "Kind", "Source", "BindingType", "RequiredPrivilege", "Verdict",
+               "Basis", "ProbeStatus", "ProbeMeaning", "ImplementedBy", "Assembly",
+               "SourceRetrievable"])
+    asm.inventory["operation_authorization"] = rows
+
+    exposed = [r for r in rows if r["SourceRetrievable"] == "yes"]
+    reachable_exposed = [r for r in exposed if r["Verdict"] in ("CALLABLE", "UNGATED")]
+
+    if exposed:
+        detail = ("The implementing assembly is retrievable for %d custom operation(s), so their "
+                  "compiled code can be decompiled to near-original source." % len(exposed))
+        if reachable_exposed:
+            detail += (" %d of these are also callable by the tested identity, which means the "
+                       "operation can be both read and invoked: %s."
+                       % (len(reachable_exposed),
+                          ", ".join(r["Name"] for r in reachable_exposed[:8])))
+        asm.add("SURF-004", ST_INFO, detail,
+                affected=["%s -> %s (%s)" % (r["Name"], r["ImplementedBy"], r["Assembly"])
+                          for r in exposed])
+    elif broke:
+        asm.add("SURF-004", ST_SKIPPED,
+                "Operation implementations could not be traced: %s. The operations are not "
+                "necessarily unimplemented -- the registration tables were simply not readable."
+                % broke)
+    else:
+        asm.add("SURF-004", ST_PASS,
+                "No implementing assembly was retrievable for any custom operation; their "
+                "compiled code is not exposed to the tested identity.")
+    return rows
+
+
 def step_probe_functions(http, asm, base_url, operations):
     """
     Functions are GET and side-effect-free by OData convention, so unlike
@@ -2902,7 +3178,8 @@ def step_probe_functions(http, asm, base_url, operations):
         write_json(matrix, os.path.join(asm.out_dir, "operation_authorization.json"))
         write_csv(matrix, os.path.join(asm.out_dir, "operation_authorization.csv"),
                   ["Name", "Kind", "Source", "BindingType", "RequiredPrivilege", "Verdict",
-                   "Basis", "ProbeStatus", "ProbeMeaning"])
+                   "Basis", "ProbeStatus", "ProbeMeaning", "ImplementedBy", "Assembly",
+                   "SourceRetrievable"])
 
     gained = len(asm.secrets) - before
     callable_n = sum(1 for r in rows if r["Verdict"] == "CALLABLE")
@@ -3762,9 +4039,9 @@ def generate_html_report(asm, base_url, args):
             "invoked; their verdict comes from the privilege model alone. For Functions a "
             "probe status of 400 counts as authorised, because the request passed the "
             "authorisation check and was rejected only on its parameters.</p>"
-            + html_table(auth_rows, ["Name", "Kind", "Verdict", "RequiredPrivilege", "Basis",
-                                     "ProbeStatus", "ProbeMeaning"],
-                         ("Basis", "ProbeMeaning")), True)
+            + html_table(auth_rows, ["Name", "Kind", "Verdict", "RequiredPrivilege",
+                                     "ImplementedBy", "Assembly", "SourceRetrievable", "Basis"],
+                         ("Basis", "ImplementedBy")), True)
 
     if custom_actions:
         surface_html += sub_section(
@@ -4381,6 +4658,96 @@ def step_warm_proxy(http, asm, base_url):
 
 
 # ---------------------------------------------------------------------------
+# Self-test
+# ---------------------------------------------------------------------------
+# Fixtures for the credential detector, runnable offline with --self-test. The
+# shapes here are the ones that have actually been missed in the field, most
+# notably a configuration row carrying its full complement of Dataverse system
+# columns -- which a naive "too many columns to be a config table" guard
+# silently rejects.
+# ---------------------------------------------------------------------------
+
+SYSTEM_COLUMN_BALLAST = {
+    "createdon": "2026-01-02T10:00:00Z", "modifiedon": "2026-02-02T10:00:00Z",
+    "statecode": 0, "statuscode": 1, "versionnumber": 123456,
+    "importsequencenumber": None, "overriddencreatedon": None,
+    "timezoneruleversionnumber": 4, "utcconversiontimezonecode": None,
+    "exchangerate": None,
+}
+
+
+def _fixtures():
+    narrow = {"x_globalconfigurationid": "gc-1", "x_key": "KafkaService.PasswordConsumer",
+              "x_value": "s3cr3t-value", "x_description": "Kafka consumer password"}
+    wide = dict(narrow)
+    wide.update(SYSTEM_COLUMN_BALLAST)
+    wide.update({"x_name": "KafkaService.PasswordConsumer", "x_category": "integration",
+                 "x_environment": "prod", "x_group": "kafka", "x_tier": "1",
+                 "x_source": "manual", "x_locked": False, "x_version": "2",
+                 "x_sortorder": 10, "x_isactive": True, "x_owner": "ops"})
+    business = {"contactid": "c-1", "fullname": "Jane Doe",
+                "jobtitle": "Password Reset Administrator"}
+    business.update({("field%02d" % i): ("value%d" % i) for i in range(1, 40)})
+
+    return [
+        ("key/value row, minimal", narrow, "keyvalue", True),
+        ("key/value row with system columns", wide, "keyvalue", True),
+        ("settingname/settingvalue naming",
+         {"id": "s-1", "settingname": "CRM_INTEGRATION_APIKEY",
+          "settingvalue": "8f3a9c2e7b1d4056"}, "keyvalue", True),
+        ("ordinary setting must not fire",
+         {"x_id": "s-2", "x_key": "Portal.SessionTimeout", "x_value": "3600"},
+         "keyvalue", False),
+        ("prose mentioning the word must not pair",
+         {"x_id": "s-3", "x_key": "Help.Text",
+          "x_value": "Users must reset their password every 90 days"}, "keyvalue", False),
+        ("wide business row must not pair", business, "keyvalue", False),
+        ("plug-in class name must not pair",
+         {"plugintypeid": "pt-1", "typename": "Contoso.Crm.Plugins.PortalPasswordReset",
+          "friendlyname": "Portal Password Reset", "assemblyname": "Contoso.Crm.Plugins"},
+         "keyvalue", False),
+        ("plug-in step name must not pair",
+         {"name": "contoso_ResetCustomerPortalPassword step", "stage": 30, "mode": 0},
+         "keyvalue", False),
+        ("AWS key pattern", {"notes": "AKIAIOSFODNN7EXAMPLE"}, "pattern", True),
+        ("PEM block pattern",
+         {"blob": "-----BEGIN RSA PRIVATE KEY-----MIIEpQIBAAKCAQEA"}, "pattern", True),
+        ("SQL connection string pattern",
+         {"cfg": "Server=db01;Initial Catalog=app;User ID=sa;Password=Pa55w0rd!"},
+         "pattern", True),
+        ("credential-named column", {"x_apikey": "abc123def456"}, "name", True),
+        ("nested JSON blob is walked",
+         {"x_config": '{"service":{"credentials":{"password":"nested-secret"}}}'},
+         "keyword", True),
+        ("plain text must stay quiet", {"x_notes": "Follow up with the customer next week"},
+         None, False),
+    ]
+
+
+def run_self_test():
+    print("%s v%s -- detector self-test (offline)\n" % (TOOL_NAME, TOOL_VERSION))
+    passed = failed = 0
+    for label, record, confidence, expected in _fixtures():
+        hits = walk_for_secrets(record, "selftest", "fixture", "")
+        if confidence is None:
+            got = bool(hits)
+        else:
+            got = any(h["Confidence"] == confidence for h in hits)
+        ok = got == expected
+        passed, failed = (passed + 1, failed) if ok else (passed, failed + 1)
+        print("  %-4s %-42s expected %-14s got %s"
+              % ("PASS" if ok else "FAIL", label[:42],
+                 "%s=%s" % (confidence or "any", expected),
+                 "%s=%s" % (confidence or "any", got)))
+        if not ok:
+            for h in hits:
+                print("           [%s] %s -> %s" % (h["Confidence"], h["Field"],
+                                                    h["Evidence"][:50]))
+    print("\n  %d passed, %d failed" % (passed, failed))
+    return 0 if failed == 0 else 1
+
+
+# ---------------------------------------------------------------------------
 # Console summary
 # ---------------------------------------------------------------------------
 
@@ -4418,7 +4785,7 @@ def build_arg_parser():
         description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
 
     t = ap.add_argument_group("target")
-    t.add_argument("--base-url", required=True, help="e.g. https://host/OrgName")
+    t.add_argument("--base-url", required="--self-test" not in sys.argv, help="e.g. https://host/OrgName")
     t.add_argument("--out-dir", default="assessment_output",
                    help="Output directory (default: assessment_output)")
     t.add_argument("--allowed-hosts", metavar="HOST1,HOST2",
@@ -4454,6 +4821,10 @@ def build_arg_parser():
                    help="Build the live access matrix: a GET against every custom table")
     c.add_argument("--access-top", type=int, default=10, metavar="N",
                    help="Sample size per table for the access matrix (default: 10)")
+    c.add_argument("--tables", metavar="NAME1,NAME2",
+                   help="Always read these tables in full, by logical name or EntitySet name, "
+                        "regardless of shape detection. Use when you already know a table holds "
+                        "configuration.")
     c.add_argument("--config-top", type=int, default=500, metavar="N",
                    help="When a custom table is detected to be a key/value configuration "
                         "table, read up to this many rows rather than the --access-top sample "
@@ -4473,7 +4844,9 @@ def build_arg_parser():
     c.add_argument("--deep-limit", type=int, default=100, metavar="N",
                    help="Records per deep content probe (default: 100)")
     c.add_argument("--attr-limit", type=int, default=60, metavar="N",
-                   help="Custom tables to enumerate column metadata for (default: 60)")
+                   help="Custom tables to enumerate column metadata for (default: 60; 0 = all). "
+                        "Tables whose name suggests configuration are analysed first, and any "
+                        "shortfall is reported as a coverage gap rather than passing silently.")
     c.add_argument("--expand-pivot", action="store_true",
                    help="For each table that denies a direct read, retry it through a "
                         "relationship from a readable table. Requires --check-access.")
@@ -4510,10 +4883,17 @@ def build_arg_parser():
                    help="Known publisher prefix(es), e.g. 'new_,contoso_'. Prefixes discovered "
                         "from the publishers table are merged with these.")
     o.add_argument("--verbose", action="store_true", help="Verbose request diagnostics")
+    o.add_argument("--self-test", action="store_true",
+                   help="Run the credential detector against built-in fixtures and exit. "
+                        "No network access, no target required.")
     return ap
 
 
 def main():
+    # --self-test needs no target, so it is handled before --base-url is enforced.
+    if "--self-test" in sys.argv:
+        sys.exit(run_self_test())
+
     args = build_arg_parser().parse_args()
 
     if args.all:
@@ -4648,8 +5028,11 @@ def main():
     access_rows = []
     if args.check_access:
         if custom_entities:
+            force_tables = set()
+            if args.tables:
+                force_tables = {t.strip() for t in args.tables.split(",") if t.strip()}
             access_rows = step_entity_access(http, asm, base_url, custom_entities,
-                                             args.access_top, args.config_top)
+                                             args.access_top, args.config_top, force_tables)
         else:
             print("\n[12/14] Access matrix ... SKIPPED (no custom tables discovered)")
             asm.add("AUTHZ-005", ST_SKIPPED, "No custom tables were discovered to test.")
@@ -4667,14 +5050,21 @@ def main():
         asm.add("AUTHZ-004", ST_SKIPPED,
                 "Relationship traversal testing was not requested (--expand-pivot).")
 
-    step_operation_authorization(http, asm, base_url, operations)
+    auth_rows = step_operation_authorization(http, asm, base_url, operations)
 
+    # The probe refines Function verdicts from inference to observation, so the
+    # implementation trace runs after it -- otherwise its summary would describe
+    # operations as callable on the strength of a verdict the probe then revises.
     if args.probe_functions:
         step_probe_functions(http, asm, base_url, operations)
     else:
         print("\n[13/14] Function probe ... SKIPPED (pass --probe-functions to enable)")
         print("        Actions are assessed from the privilege model either way; Functions "
               "stay UNDETERMINED without it.")
+
+    if auth_rows:
+        step_operation_implementation(http, asm, base_url,
+                                      asm.inventory.get("operation_authorization") or auth_rows)
 
     # --- alternate surface -----------------------------------------------
     if args.legacy_endpoints:
