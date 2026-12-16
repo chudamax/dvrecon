@@ -277,7 +277,7 @@ python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie 
 python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie \
     --no-columns --exclude '^msdyn_'
 python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie \
-    --read-data --min-confidence name     # drop keyword and entropy hits
+    --read-data --min-confidence name     # drop keyword hits too
 ```
 
 `--read-data` caps each table at **1000 rows by default**. A real environment
@@ -296,8 +296,8 @@ so a capped read is never mistaken for a clean one:
 whole. The `Coverage` column in `table_read_summary.csv` records how much of
 each table was read.
 
-`--min-confidence` takes `pattern`, `keyvalue`, `name`, `keyword` or `entropy`
-and drops anything weaker. `--save-records` writes every retrieved row to
+`--min-confidence` takes `pattern`, `keyvalue`, `name` or `keyword` and drops
+anything weaker. `--save-records` writes every retrieved row to
 `records/<table>.json` — that is the client's data, so treat the directory
 accordingly.
 
@@ -489,8 +489,18 @@ authorisation comes from what it does internally).
 **Credential confidence, strongest first:** `pattern` (matches the shape of a
 real credential) → `keyvalue` (a settings row whose key column names a
 credential and whose sibling column holds it) → `name` (a credential-named
-column with a value) → `keyword` (a credential word inside a serialised blob) →
-`entropy` (expect false positives).
+column with a value) → `keyword` (a credential word inside a serialised blob).
+
+A fifth layer, Shannon entropy over long base64-like tokens, was removed. It
+measured character *distribution* rather than predictability, so
+`abcdefghijklmnopqrstuvwxyz012345` scored a perfect 5.00 bits/char and ordinary
+camel-case identifiers cleared the 4.0 bar — while a real AWS key ID scores only
+3.68 and was caught by the pattern layer, not by entropy. It produced noise on
+what it fired for and was not what found the credentials that mattered. The
+consequence to be aware of: **a bare high-randomness token sitting in a
+generically named column, matching no known format, is no longer flagged.** Such
+a value is still caught when its column is credential-named, when it sits in a
+key/value settings row, or when a credential keyword appears alongside it.
 
 The headline artefact is **`secret_records.csv`**: for every record where
 something was detected, the *complete* record as JSON, so the credential can be

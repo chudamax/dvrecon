@@ -68,7 +68,6 @@ DETECTION, strongest evidence first
             this shape; content scanning alone reports the label, not the secret
   name      a JSON key named like a credential, holding a value
   keyword   a credential word inside a serialised blob in a generic column
-  entropy   a long high-entropy token with no other explanation (expect noise)
 
 OUTPUT (in --out-dir)
   entities.json / entities.csv       every table with its access columns
@@ -676,8 +675,8 @@ def main():
                         "tables, so an uncapped run is slow and writes a great deal of the "
                         "client's data to disk. Any table that holds more rows than were "
                         "read is reported as PARTIAL COVERAGE, never as a clean result.")
-    c.add_argument("--min-confidence", choices=CONFIDENCE_ORDER, default="entropy",
-                   help="Drop observations weaker than this (default: entropy = keep all)")
+    c.add_argument("--min-confidence", choices=CONFIDENCE_ORDER, default="keyword",
+                   help="Drop observations weaker than this (default: keyword = keep all)")
 
     o = ap.add_argument_group("output")
     o.add_argument("--save-records", action="store_true",

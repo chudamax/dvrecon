@@ -22,7 +22,7 @@ WHAT IT DOES
                  detector: field-name keywords, high-confidence value
                  patterns (AWS keys, Azure connection strings, JWTs, PEM
                  blocks, SQL connection strings, URLs with inline creds) and
-                 a Shannon-entropy check for unlabelled high-entropy tokens
+                 credential keywords inside serialised configuration blobs
   Reporting      a self-contained HTML assessment report with severity-rated
                  findings, an explanation of what each check does and why it
                  matters, business impact, remediation guidance and vendor
@@ -1739,7 +1739,6 @@ CONFIDENCE_SEVERITY = {
     "keyvalue": "HIGH",
     "name": "HIGH",
     "keyword": "MEDIUM",
-    "entropy": "LOW",
     "endpoint": "LOW",
     "schema": "MEDIUM",
 }
@@ -1775,7 +1774,7 @@ def consolidate_secrets(asm, base_url):
 
     by_conf = Counter(s["Confidence"] for s in deduped)
     strongest = "LOW"
-    for conf in ("pattern", "keyvalue", "name", "keyword", "schema", "entropy", "endpoint"):
+    for conf in ("pattern", "keyvalue", "name", "keyword", "schema", "endpoint"):
         if by_conf.get(conf):
             strongest = CONFIDENCE_SEVERITY.get(conf, "LOW")
             break
@@ -1789,7 +1788,7 @@ def consolidate_secrets(asm, base_url):
         detail += ("%d of these matched the structural shape of a known credential format -- "
                    "these are high-confidence and should be treated as live credentials until "
                    "proven otherwise. " % len(strong))
-    detail += ("Keyword and entropy observations are leads requiring manual confirmation rather "
+    detail += ("Keyword observations are leads requiring manual confirmation rather "
                "than confirmed findings.")
 
     asm.add("SECR-001", ST_OPEN, detail, severity=strongest,
@@ -2030,7 +2029,7 @@ def generate_html_report(asm, base_url, args):
         narrative.append(
             "The credential detector produced %d observation(s) across the data retrieved, of "
             "which %d matched the structural shape of a known credential format. Pattern matches "
-            "should be treated as live credentials until proven otherwise; keyword and entropy "
+            "should be treated as live credentials until proven otherwise; keyword "
             "matches are leads for manual review."
             % (len(asm.secrets), len(strong)))
 
@@ -2222,9 +2221,10 @@ def generate_html_report(asm, base_url, args):
             "is named like a credential, paired with the value column holding it -- the shape "
             "used by bespoke key/value settings tables. <strong>name</strong> = the column name "
             "matches a credential keyword. <strong>keyword</strong> = a credential keyword appears inside the value's "
-            "own content, typically a serialised config blob. <strong>entropy</strong> = a long "
-            "high-entropy token with no other explanation (lowest confidence, expect false "
-            "positives).</p>"
+            "own content, typically a serialised config blob. A fifth layer, Shannon entropy "
+            "over long base64-like tokens, was removed: it scored character distribution "
+            "rather than predictability, so it flagged ordinary camel-case identifiers while "
+            "missing a real AWS key ID, which the pattern layer caught instead.</p>"
             + html_table(asm.secrets, ["Confidence", "Source", "Context", "Field", "Rule",
                                        "Evidence"], ("Rule", "Evidence", "Field")),
             True)

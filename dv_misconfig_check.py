@@ -495,9 +495,8 @@ def main():
                                    for h in hits], SECRET_COLUMNS,
                                   pill_columns=("Confidence",),
                                   wrap_columns=("Evidence", "Rule"))
-                        + rep.note("Confidence runs strongest to weakest: pattern, keyvalue, "
-                                   "name, keyword, entropy. Expect false positives at "
-                                   "entropy."),
+                        + rep.note("Confidence runs strongest to weakest: pattern, "
+                                   "keyvalue, name, keyword."),
                         count="%d observation(s)" % len(hits))
 
         if records:

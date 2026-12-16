@@ -20,13 +20,11 @@ import csv
 import gzip
 import hashlib
 import json
-import math
 import os
 import re
 import sys
 import threading
 import time
-from collections import Counter
 from datetime import datetime, timezone
 from urllib.parse import urlparse, quote
 from xml.etree import ElementTree as ET
@@ -88,24 +86,19 @@ SECRET_VALUE_PATTERNS = [
     ("Private key in XML/JSON config", re.compile(r"<(?:Password|ApiKey|Secret|Token)>[^<>]{4,}</", re.I)),
 ]
 
-# Tokens worth entropy-testing: long, unbroken, base64/hex-ish strings.
-ENTROPY_CANDIDATE_RE = re.compile(r"[A-Za-z0-9+/=_\-]{24,}")
-ENTROPY_THRESHOLD = 4.0
 # Confidence levels, strongest evidence first. Scripts rank and filter by index,
 # so the ordering is part of the shared vocabulary rather than per-script taste.
-CONFIDENCE_ORDER = ["pattern", "keyvalue", "name", "keyword", "entropy"]
-# Values that are structurally high-entropy but not secrets.
-ENTROPY_IGNORE_RE = re.compile(
-    r"^[0-9a-f]{8}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{4}-[0-9a-f]{12}$", re.I)
+CONFIDENCE_ORDER = ["pattern", "keyvalue", "name", "keyword"]
 
-
-def shannon_entropy(s):
-    if not s:
-        return 0.0
-    counts = Counter(s)
-    n = float(len(s))
-    return -sum((c / n) * math.log(c / n, 2) for c in counts.values())
-
+# There was a fifth layer: Shannon entropy over any long base64-ish run, flagged
+# at >= 4.0 bits/char. It was removed because the measure does not do what the
+# layer needed. Entropy scores character DISTRIBUTION, not predictability, so
+# "abcdefghijklmnopqrstuvwxyz012345" scored a perfect 5.00 despite being the
+# most guessable string imaginable, and ordinary camel-case identifiers such as
+# "ThisIsTheCustomerFullNameField" cleared the bar at 4.08. Meanwhile a real AWS
+# key ID scores only 3.68 and would have been missed had the pattern layer not
+# caught it first. It produced noise on the cases it fired for and was not what
+# caught the cases that mattered.
 
 def is_secret_field_name(name):
     lname = (name or "").lower()
@@ -124,12 +117,14 @@ def scan_value(text, max_hits_per_rule=5):
     Scans one string for credential material. Returns a list of
     (confidence, rule, snippet) tuples.
 
-    Three layers, in descending order of confidence:
+    Two layers here, in descending order of confidence:
       pattern  - the value matches the shape of a known credential format
       keyword  - a credential keyword appears inside the value's own content,
                  which is how a secret hides inside a serialised config blob
                  stored in a generically-named column
-      entropy  - a long, high-entropy token with no other explanation
+
+    The remaining layers (keyvalue, name) work on a record rather than a lone
+    string, so they live in detect_key_value_secrets and walk_for_secrets.
     """
     hits = []
     if not isinstance(text, str) or len(text) < 8:
@@ -154,18 +149,6 @@ def scan_value(text, max_hits_per_rule=5):
                              _snippet(text, idx, idx + len(kw))))
                 start = idx + len(kw)
                 found += 1
-
-    if not hits:
-        for i, m in enumerate(ENTROPY_CANDIDATE_RE.finditer(text)):
-            if i >= max_hits_per_rule:
-                break
-            token = m.group(0)
-            if ENTROPY_IGNORE_RE.match(token):
-                continue
-            ent = shannon_entropy(token)
-            if ent >= ENTROPY_THRESHOLD:
-                hits.append(("entropy", "high-entropy token (%.2f bits/char, %d chars)"
-                             % (ent, len(token)), _snippet(text, m.start(), m.end(), 20)))
 
     return hits
 

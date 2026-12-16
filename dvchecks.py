@@ -679,7 +679,7 @@ _check(
     "high-confidence patterns matched against values (AWS access keys, Azure "
     "storage connection strings, JWTs, PEM private key blocks, SQL connection "
     "strings, URLs with inline credentials, provider-specific token formats); "
-    "and a Shannon-entropy test for unlabelled high-entropy tokens. Nested "
+    "and credential keywords inside serialised blobs. Nested "
     "JSON and XML payloads are walked recursively, so a secret inside a "
     "serialised configuration blob in a generically-named column is still "
     "found.",
