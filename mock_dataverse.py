@@ -57,6 +57,10 @@ ENTITIES = [
      "DisplayName": {"LocalizedLabels": [{"Label": "Payment Mandate"}]},
      "IsCustomEntity": True, "EntitySetName": "contoso_paymentmandates",
      "ObjectTypeCode": 10342, "IsAuditEnabled": {"Value": True}, "IsPrivate": False},
+    {"LogicalName": "contoso_globalconfiguration",
+     "DisplayName": {"LocalizedLabels": [{"Label": "Global Configuration"}]},
+     "IsCustomEntity": True, "EntitySetName": "contoso_globalconfigurations",
+     "ObjectTypeCode": 10360, "IsAuditEnabled": {"Value": False}, "IsPrivate": False},
     # A table the platform will not serve as a collection. Real environments
     # have several; they must be reported as a definitive answer about the
     # table, not as an error that looks like a coverage gap.
@@ -70,6 +74,12 @@ ENTITIES = [
 NO_LIST_READ = {"contoso_auditpartitions"}
 
 ATTRS = {
+    "contoso_globalconfiguration": [
+        {"LogicalName": "contoso_key", "AttributeType": "String", "IsCustomAttribute": True},
+        {"LogicalName": "contoso_value", "AttributeType": "String", "IsCustomAttribute": True},
+        {"LogicalName": "contoso_description", "AttributeType": "Memo",
+         "IsCustomAttribute": True},
+    ],
     "contoso_integrationconfig": [
         {"LogicalName": "contoso_name", "AttributeType": "String", "IsCustomAttribute": True},
         {"LogicalName": "contoso_configdata", "AttributeType": "Memo", "IsCustomAttribute": True},
@@ -303,6 +313,23 @@ ROUTES = {
          "isolationmode": 2, "publickeytoken": "a1b2c3d4e5f60718"}]),
 
     # --- custom table data ---
+    "contoso_globalconfigurations": lambda q: collection([
+        {"contoso_globalconfigurationid": "gc-1",
+         "contoso_key": "Portal.SessionTimeoutSeconds",
+         "contoso_value": "3600",
+         "contoso_description": "How long a portal session lasts"},
+        {"contoso_globalconfigurationid": "gc-2",
+         "contoso_key": "KafkaService.PasswordConsumer",
+         "contoso_value": "Kf!consumer#2024",
+         "contoso_description": "Kafka consumer password"},
+        {"contoso_globalconfigurationid": "gc-3",
+         "contoso_key": "Gateway.ApiKey",
+         "contoso_value": "9f2b7c41e8d04a6fb35c9e1d7a2048bc",
+         "contoso_description": "Integration gateway key"},
+        {"contoso_globalconfigurationid": "gc-4",
+         "contoso_key": "Help.PasswordPolicyText",
+         "contoso_value": "Users must reset their password every 90 days",
+         "contoso_description": "Shown on the portal login page"}]),
     "contoso_integrationconfigs": lambda q: collection([
         {"contoso_integrationconfigid": "ic-1", "contoso_name": "Gateway",
          "contoso_apikey": "a7F2kQ9xLm4ZpR8vTnB3cYd6WgJ5hS1e",
