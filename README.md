@@ -51,9 +51,11 @@ One script per subject, each complete for that subject end to end.
    is the stage that works when everything else is denied*: column names are
    metadata and are readable even where the rows are not, so it maps credential
    storage regardless of row-level access.
-4. **Data** — `--read-data`: reads every accessible table in full and reports
-   the complete record wherever credential material is found. Opt-in, because
-   it is the slow stage and it writes the client's data to disk.
+4. **Data** — `--read-data`: reads every accessible table and reports the
+   complete record wherever credential material is found. Opt-in, because it is
+   the slow stage and it writes the client's data to disk. Capped at 1000 rows
+   per table by default; anything beyond that is reported as partial coverage
+   rather than passed over silently.
 
 Keeping these together is what lets the report say *"this table's rows are
 denied, but its metadata names a credential column"* — a correlation that
@@ -254,9 +256,14 @@ python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie
 python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie \
     --read-data --html
 
-# Large environment: bound the heavy stage, widen the cheap one
+# Large environment: raise the row cap where it matters, widen the cheap stage
 python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie \
-    --read-data --max-rows 2000 --column-limit 0 --threads 2 --delay 0.2
+    --read-data --max-rows 5000 --column-limit 0 --threads 2 --delay 0.2
+
+# No cap at all -- reads every accessible table to the end. Slow on a real
+# environment, and it copies a lot of the client's data onto your disk.
+python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --read-data --max-rows 0
 
 # Custom tables only, with the relationship map for dv_bypass_check.py
 python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie \
@@ -272,6 +279,22 @@ python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie 
 python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie \
     --read-data --min-confidence name     # drop keyword and entropy hits
 ```
+
+`--read-data` caps each table at **1000 rows by default**. A real environment
+can have several hundred readable tables, so reading all of them to the end is
+slow and copies a great deal of the client's data onto your disk. Any table
+holding more rows is reported as **partial coverage** with the shortfall listed,
+so a capped read is never mistaken for a clean one:
+
+```
+[!] PARTIAL COVERAGE: 1 of 2 table(s) hold more rows than were read,
+    so credential detection over them is incomplete. Largest shortfalls:
+      contoso_customerdossier                      1000 of 2500
+```
+
+`--max-rows 0` removes the cap; `--include` narrows to the tables worth reading
+whole. The `Coverage` column in `table_read_summary.csv` records how much of
+each table was read.
 
 `--min-confidence` takes `pattern`, `keyvalue`, `name`, `keyword` or `entropy`
 and drops anything weaker. `--save-records` writes every retrieved row to

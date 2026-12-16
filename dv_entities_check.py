@@ -37,17 +37,26 @@ Everything about the environment's tables, in one run and four stages:
                    which is the platform's own list of what someone judged
                    sensitive and the shortlist for dv_bypass_check.py.
 
-  4. DATA          --read-data: reads every ACCESSIBLE table IN FULL and reports
-                   the complete record wherever credential material is found.
+  4. DATA          --read-data: reads every ACCESSIBLE table and reports the
+                   complete record wherever credential material is found.
                    Opt-in, because it is the slow, data-heavy stage and it
                    writes the client's data to disk.
 
                    No $select is sent, so the server returns the full physical
                    row -- every column, including the ones a tester would not
-                   have thought to ask for. @odata.nextLink is followed to the
-                   end: a ten-row sample of a two-hundred-row settings table
-                   usually misses the handful of rows that hold credentials,
-                   and those rows are the entire reason to look.
+                   have thought to ask for. @odata.nextLink is followed, because
+                   a ten-row sample of a two-hundred-row settings table usually
+                   misses the handful of rows that hold credentials, and those
+                   rows are the entire reason to look.
+
+                   --max-rows caps each table at 1000 rows by default. A real
+                   environment can have several hundred readable tables, and
+                   reading all of them to the end is slow and copies a great
+                   deal of the client's data onto your disk. The cap is a
+                   deliberate trade: any table holding more rows is reported as
+                   PARTIAL COVERAGE, with the shortfall listed, so an incomplete
+                   read is never mistaken for a clean one. --max-rows 0 removes
+                   the cap; --include narrows to the tables worth reading whole.
 
 DETECTION, strongest evidence first
   pattern   the value has the shape of a real credential: AWS key, Azure
@@ -458,11 +467,16 @@ def read_data(ctx, inventory, args):
     if args.custom_only:
         targets = [r for r in targets if r.get("IsCustomEntity") is True]
 
-    print("\n[4/4] Reading %d accessible table(s) in full" % len(targets))
-    print("    No $select is sent, so every column of every row is returned and scanned.")
     if args.max_rows:
-        print("    --max-rows %d: a table with more rows is recorded as partial coverage."
+        print("\n[4/4] Reading %d accessible table(s), up to %d row(s) each"
+              % (len(targets), args.max_rows))
+        print("    No $select is sent, so every column of every row read is scanned. A table")
+        print("    holding more than %d row(s) is reported as PARTIAL coverage -- pass"
               % args.max_rows)
+        print("    --max-rows 0 to read every table in full.")
+    else:
+        print("\n[4/4] Reading %d accessible table(s) IN FULL (--max-rows 0)" % len(targets))
+        print("    No $select is sent, so every column of every row is returned and scanned.")
 
     keep = CONFIDENCE_ORDER[:CONFIDENCE_ORDER.index(args.min_confidence) + 1]
     all_obs, all_flagged, summary = [], [], []
@@ -599,9 +613,19 @@ def print_summary(rows, columns, flagged_cols, blobs, secured, all_flagged, all_
             print("  No credential material was detected in what was read.")
         partial = [s for s in read_ok if not s["Coverage"].startswith("all")]
         if partial:
-            print("\n  [!] %d table(s) were only partially read -- detection over those is"
-                  % len(partial))
-            print("      incomplete.")
+            print("\n  [!] PARTIAL COVERAGE: %d of %d table(s) hold more rows than were read,"
+                  % (len(partial), len(read_ok)))
+            print("      so credential detection over them is incomplete. A sample of a")
+            print("      settings table usually misses the few rows that hold credentials,")
+            print("      and those are the only rows that matter. Largest shortfalls:")
+
+            def shortfall(s):
+                return s["TotalRows"] - s["RowsRead"] if isinstance(s["TotalRows"], int) else -1
+
+            for s in sorted(partial, key=shortfall, reverse=True)[:12]:
+                print("        %-44s %s" % (s["Table"][:44], s["Coverage"]))
+            if args.max_rows:
+                print("      Raise --max-rows, or name the tables that matter with --include.")
     else:
         print("\n  Data was NOT read (pass --read-data). Credential-named columns above are")
         print("  pointers; their VALUES have not been retrieved.")
@@ -646,9 +670,12 @@ def main():
                    help="Stage 4: read every accessible table IN FULL and report the "
                         "complete record wherever credential material is found. Slow, and "
                         "it writes the client's data to disk.")
-    c.add_argument("--max-rows", type=int, default=0, metavar="N",
-                   help="With --read-data, stop each table after N rows (0 = read in full). "
-                        "A capped read is recorded as partial coverage, not a clean result.")
+    c.add_argument("--max-rows", type=int, default=1000, metavar="N",
+                   help="With --read-data, stop each table after N rows (default: 1000; "
+                        "0 = no cap). A real environment can have hundreds of readable "
+                        "tables, so an uncapped run is slow and writes a great deal of the "
+                        "client's data to disk. Any table that holds more rows than were "
+                        "read is reported as PARTIAL COVERAGE, never as a clean result.")
     c.add_argument("--min-confidence", choices=CONFIDENCE_ORDER, default="entropy",
                    help="Drop observations weaker than this (default: entropy = keep all)")
 
@@ -880,7 +907,10 @@ def main():
                        "detection over their contents is incomplete; the Coverage column "
                        "records how much of each was read." % len(partial))
         if args.max_rows:
-            rep.limits("Each table was capped at %d row(s) (--max-rows)." % args.max_rows)
+            rep.limits("Each table was read to a cap of %d row(s) (--max-rows, which defaults "
+                       "to 1000). Tables holding more than that were sampled, not read -- see "
+                       "the Coverage column. Pass --max-rows 0 to read every table in full."
+                       % args.max_rows)
         if by_state.get("THROTTLED"):
             rep.limits("%d table(s) returned HTTP 429 after the retry budget was exhausted. "
                        "Those are untested, not inaccessible." % len(by_state["THROTTLED"]))

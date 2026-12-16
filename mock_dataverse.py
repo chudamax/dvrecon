@@ -15,6 +15,13 @@ from urllib.parse import urlparse, unquote
 ORG = "/MOCKCRM"
 API = ORG + "/api/data/v9.1"
 
+PORT = 8099          # overwritten in __main__; nextLink must be absolute
+
+
+def api_root():
+    return "http://127.0.0.1:%d%s" % (PORT, API)
+
+
 ME = "11111111-1111-1111-1111-111111111111"
 VICTIM = "22222222-2222-2222-2222-222222222222"
 
@@ -145,6 +152,24 @@ REPORT_RDL = """<?xml version="1.0" encoding="utf-8"?>
 
 def b64(s):
     return base64.b64encode(s.encode()).decode()
+
+
+def dossier_page(query):
+    """
+    A table larger than dv_entities_check.py's default --max-rows cap, served in
+    two pages. Exercises @odata.nextLink following and partial-coverage
+    reporting with a run rather than by inspection.
+    """
+    if "skiptoken=page2" in (query or ""):
+        return 200, {"@odata.count": 2500,
+                     "value": [{"contoso_customerdossierid": "cd-%d" % i,
+                                "contoso_name": "Dossier %d" % (11221 + i)}
+                               for i in range(1, 1301)]}
+    return 200, {
+        "@odata.count": 2500,
+        "value": [{"contoso_customerdossierid": "cd-%d" % i,
+                   "contoso_name": "Dossier %d" % (10021 + i)} for i in range(1, 1201)],
+        "@odata.nextLink": "%s/contoso_customerdossiers?$skiptoken=page2" % api_root()}
 
 
 # A stand-in for a compiled plug-in assembly: a real PE/MZ header followed by
@@ -284,8 +309,10 @@ ROUTES = {
          "contoso_configdata": "<cfg><host>int-gateway.contoso-internal.local</host>"
                            "<connectionString>Server=SQLCRM01;Database=gw;User Id=gw;"
                            "Password=Gw!2024#Prod;</connectionString></cfg>"}]),
-    "contoso_customerdossiers": lambda q: collection([
-        {"contoso_customerdossierid": "cd-1", "contoso_name": "Dossier 10021"}]),
+    # A table bigger than the default --max-rows cap, so partial-coverage
+    # reporting is exercised by a run rather than only by inspection. One row in
+    # the first page carries a credential, the rest are filler.
+    "contoso_customerdossiers": lambda q: dossier_page(q),
 
     # --- Functions ---
     "contoso_GetIntegrationSettings()": lambda q: (200, {
@@ -406,4 +433,5 @@ class Handler(BaseHTTPRequestHandler):
 if __name__ == "__main__":
     import sys
     port = int(sys.argv[1]) if len(sys.argv) > 1 else 8099
+    PORT = port
     ThreadingHTTPServer(("127.0.0.1", port), Handler).serve_forever()
