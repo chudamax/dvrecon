@@ -107,7 +107,7 @@ remediation guidance and the methodology appendix. Both share one stylesheet.
 ## Quick start
 
 ```bash
-# 1. Verify the credential detector offline. No target required.
+# 1. Verify the credential detector offline. No target required, nothing sent.
 python3 dataverse_recon.py --self-test
 
 # 2. Exercise everything against the bundled mock, in another terminal:
@@ -115,7 +115,11 @@ python3 mock_dataverse.py 8099
 python3 dv_run.py --base-url http://127.0.0.1:8099/MOCKCRM \
     --out-dir ./demo_output --profile full --impersonation
 
-# 3. A real engagement, through Burp, paced for production:
+# 3. See what a run would do, without sending a single request:
+python3 dv_run.py --base-url https://host/Org --cookie-file ./session.cookie \
+    --profile full --dry-run
+
+# 4. A real engagement, through Burp, paced for production:
 python3 dv_run.py \
     --base-url https://host/Org \
     --cookie-file ./session.cookie \
@@ -126,21 +130,298 @@ python3 dv_run.py \
 # then open ./assessment/index.html
 ```
 
-`--profile quick` is the cheap pass: identity, table inventory, the
-misconfiguration sweep and the anonymous baseline, with no table read in full.
-`--profile standard` (default) runs all eight and reads table contents.
-`--profile full` adds every opt-in check. `--dry-run` prints each command line
-and sends nothing.
+---
 
-Scripts run standalone too, and in any order — each reads what earlier ones
-wrote from the shared `--out-dir` and rebuilds what it needs if it is absent:
+## Authentication
+
+Pick **one** mode. Supplying more than one is refused rather than guessed at.
 
 ```bash
-python3 dv_entities_check.py  --base-url https://host/Org --cookie-file s.cookie \
-    --custom-only --read-data --max-rows 500
+# Captured browser session (most common for on-premises / IFD)
+--cookie-file ./session.cookie          # file holding the raw Cookie header
+--cookie "ReqClientId=...; orgId=..."   # or inline
+
+# OAuth2 bearer token (Dataverse online / Entra ID)
+--token "$TOKEN"
+
+# Direct NTLM (on-premises; needs: pip install requests_ntlm)
+--username svc_assess --password 'Passw0rd!' --domain CONTOSO
+
+# Nothing at all: relies on an auto-authenticating proxy (CNTLM, Px, Burp
+# Platform Auth), or tests genuine anonymous access
+```
+
+Save a cookie safely — never on the command line, where it lands in shell
+history and `ps`:
+
+```bash
+read -rs COOKIE && printf '%s' "$COOKIE" > ./session.cookie && chmod 600 ./session.cookie
+```
+
+---
+
+## Options every script accepts
+
+```bash
+--base-url https://host/OrgName   # required
+--out-dir ./assessment            # share one directory across scripts
+--allowed-hosts host1,host2       # hard scope fence; defaults to the --base-url host
+--proxy 127.0.0.1:8080            # route everything through Burp / ZAP
+--verify-ssl                      # TLS verification on (off by default for proxies)
+--header 'X-Engagement: PT-2026-014'   # repeatable
+--delay 0.3                       # pause before each request
+--max-retries 5                   # retries on HTTP 429 service protection limits
+--html                            # write this module's report + refresh index.html
+--no-index                        # with --html, do not touch index.html
+--verbose                         # per-request diagnostics
+```
+
+Pacing a production environment: `--delay 0.3 --max-retries 5` keeps clear of
+service protection limits. A request that stays throttled is reported as
+**inconclusive**, never as a denial, so a run that hits limits is visibly
+incomplete rather than quietly clean.
+
+---
+
+## Running the orchestrator
+
+```bash
+# Default (standard): all eight checks, table contents read
+python3 dv_run.py --base-url https://host/Org --cookie-file s.cookie
+
+# Cheap first pass: metadata and one-row probes only, nothing read in full
+python3 dv_run.py --base-url https://host/Org --cookie-file s.cookie --profile quick
+
+# Everything, including the opt-in active checks (needs sign-off)
+python3 dv_run.py --base-url https://host/Org --cookie-file s.cookie \
+    --profile full --impersonation
+
+# Just a couple of steps, or everything except one
+python3 dv_run.py --base-url https://host/Org --cookie-file s.cookie \
+    --only entities,functions
+python3 dv_run.py --base-url https://host/Org --cookie-file s.cookie \
+    --skip sources,surface
+
+# CSV and JSON only, no HTML
+python3 dv_run.py --base-url https://host/Org --cookie-file s.cookie --no-html
+```
+
+Step names for `--only` / `--skip`: `identity`, `entities`, `misconfig`,
+`functions`, `actions`, `bypass`, `sources`, `surface`.
+
+| Profile | What it runs |
+|---|---|
+| `quick` | identity, entities, misconfig, surface — metadata and one-row probes, no table read in full |
+| `standard` *(default)* | all eight; entities reads table contents |
+| `full` | all eight with every opt-in check: `--probe`, `--export-dll`, `--fetchxml`, `--forms`, `--diff-versions`, `--discovery`, `--save-records`, `--column-limit 0` |
+
+`--impersonation` is never implied by a profile, not even `full`.
+
+---
+
+## Running each check on its own
+
+Scripts work standalone and in any order. Each reads what earlier ones wrote
+from the shared `--out-dir`, and rebuilds what it needs if it is absent — so
+`dv_bypass_check.py` on an empty directory will build the inventory itself.
+
+### `dv_identity_check.py` — identity, privileges, impersonation
+
+```bash
+# Baseline: WhoAmI, roles (direct and team-inherited), privileges, user directory
+python3 dv_identity_check.py --base-url https://host/Org --cookie-file s.cookie
+
+# Impersonation. REQUIRES SIGN-OFF: the platform logs each request as that user
+python3 dv_identity_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --test-impersonation --impersonation-attempts 10
+
+# Target one specific user, e.g. a known administrator
+python3 dv_identity_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --test-impersonation --impersonate-user 11111111-2222-3333-4444-555555555555
+
+# Skip the directory on a large tenant; follow more pages where you want it
+python3 dv_identity_check.py --base-url https://host/Org --token "$TOKEN" --skip-users
+python3 dv_identity_check.py --base-url https://host/Org --token "$TOKEN" --max-pages 40
+```
+
+### `dv_entities_check.py` — tables: export, access, columns, data
+
+```bash
+# Default: export + read check + column metadata. No row is read.
+python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie
+
+# Add stage 4: read every accessible table IN FULL and hunt credentials
+python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --read-data --html
+
+# Large environment: bound the heavy stage, widen the cheap one
+python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --read-data --max-rows 2000 --column-limit 0 --threads 2 --delay 0.2
+
+# Custom tables only, with the relationship map for dv_bypass_check.py
+python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --custom-only --lookups
+
+# Narrow to one area by name, and keep every row retrieved
+python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --include 'config|setting|integration' --read-data --save-records
+
+# Inventory only; or skip the column stage; or suppress high-noise detections
+python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --no-columns --exclude '^msdyn_'
+python3 dv_entities_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --read-data --min-confidence name     # drop keyword and entropy hits
+```
+
+`--min-confidence` takes `pattern`, `keyvalue`, `name`, `keyword` or `entropy`
+and drops anything weaker. `--save-records` writes every retrieved row to
+`records/<table>.json` — that is the client's data, so treat the directory
+accordingly.
+
+### `dv_misconfig_check.py` — platform misconfiguration
+
+```bash
+# The sweep: ~26 built-in tables, portal permissions, plug-in config, env vars
+python3 dv_misconfig_check.py --base-url https://host/Org --cookie-file s.cookie --html
+
+# More evidence per readable table, plus canvas apps, connectors, solutions
+python3 dv_misconfig_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --top 10 --extra-tables
+
+# Trim it where a portal is known absent, or those areas are out of scope
+python3 dv_misconfig_check.py --base-url https://host/Org --token "$TOKEN" \
+    --skip-portal --skip-env-vars --skip-plugin-config
+```
+
+### `dv_functions_check.py` — custom Functions
+
+```bash
+# Inventory, privilege verdict, implementation trace. Nothing is called.
+python3 dv_functions_check.py --base-url https://host/Org --cookie-file s.cookie
+
+# Probe each Function over GET and export the assemblies behind them
 python3 dv_functions_check.py --base-url https://host/Org --cookie-file s.cookie \
-    --probe --export-dll
-python3 dv_bypass_check.py    --base-url https://host/Org --cookie-file s.cookie --fetchxml
+    --probe --export-dll --skeletons --html
+
+# Bound Functions too (needs a record id from entities.json)
+python3 dv_functions_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --probe --probe-bound
+
+# Where the publishers table is denied, name the prefixes yourself
+python3 dv_functions_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --custom-prefix 'contoso_,new_'
+
+# One operation, or the built-in platform Functions as well
+python3 dv_functions_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --include 'Integration|Settings' --probe
+python3 dv_functions_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --all-operations --no-trace
+```
+
+### `dv_actions_check.py` — custom Actions (never invoked)
+
+```bash
+# Verdicts from the privilege model, implementation trace, POST skeletons
+python3 dv_actions_check.py --base-url https://host/Org --cookie-file s.cookie --html
+
+# Export assemblies and scan cloud flow definitions for inline credentials
+python3 dv_actions_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --export-dll --flow-definitions
+
+# Skip skeleton generation entirely
+python3 dv_actions_check.py --base-url https://host/Org --token "$TOKEN" --no-skeletons
+```
+
+### `dv_bypass_check.py` — access control bypass
+
+```bash
+# $expand traversal, count inference, the field-security filter oracle
+python3 dv_bypass_check.py --base-url https://host/Org --cookie-file s.cookie
+
+# Everything, including the second enforcement path and the form definitions
+python3 dv_bypass_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --fetchxml --forms --html
+
+# Work through more denied tables; cap how many forms are pulled
+python3 dv_bypass_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --fetchxml --limit 50 --forms --form-limit 500
+
+# Traversal only
+python3 dv_bypass_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --skip-counts --skip-fls
+```
+
+Run `dv_entities_check.py` first where you can: this script uses its denied-table
+list and reads `columns_secured.csv` for the field-security test.
+
+### `dv_sources_check.py` — recover source code to disk
+
+```bash
+# Everything retrievable: assemblies, web resources, RDL, flows, canvas apps, XAML
+python3 dv_sources_check.py --base-url https://host/Org --cookie-file s.cookie --html
+
+# Just the compiled code, uncapped
+python3 dv_sources_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --only assemblies --limit 0
+
+# Client-side and reporting artefacts only
+python3 dv_sources_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --only webresources,reports
+
+# Skip the bulky kinds
+python3 dv_sources_check.py --base-url https://host/Org --token "$TOKEN" \
+    --skip assemblies,canvasapps
+```
+
+Kinds for `--only` / `--skip`: `assemblies`, `webresources`, `reports`, `flows`,
+`canvasapps`, `workflows`.
+
+### `dv_surface_check.py` — alternate and adjacent surface
+
+```bash
+# Legacy endpoints plus the anonymous baseline
+python3 dv_surface_check.py --base-url https://host/Org --cookie-file s.cookie --html
+
+# The anonymous baseline on its own: about seven requests, no credentials used
+python3 dv_surface_check.py --base-url https://host/Org --anon-only
+
+# Compare API versions, and enumerate sibling orgs (ENUMERATE ONLY — sign-off)
+python3 dv_surface_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --diff-versions --discovery
+```
+
+---
+
+## The combined report
+
+`dataverse_recon.py` is unchanged and still produces the single
+`assessment_report.html` with the full check catalogue, remediation guidance and
+the methodology appendix:
+
+```bash
+# Scoping run: ~30 requests, tells you the shape of the environment
+python3 dataverse_recon.py --base-url https://host/Org \
+    --cookie-file ./session.cookie --html --out-dir ./assessment
+
+# Full assessment through Burp, tuned for production
+python3 dataverse_recon.py --base-url https://host/Org \
+    --cookie-file ./session.cookie --proxy 127.0.0.1:8080 \
+    --allowed-hosts host --delay 0.3 \
+    --check-access --access-top 50 --config-top 2000 \
+    --deep --attr-limit 0 --expand-pivot --probe-functions \
+    --legacy-endpoints --anon-baseline \
+    --html --request-skeletons --out-dir ./assessment
+
+# Choose checks interactively; prints the equivalent command line afterwards
+python3 dataverse_recon.py --base-url https://host/Org \
+    --cookie-file ./session.cookie --wizard --html
+
+# Populate Burp with every custom operation, ready for Repeater
+python3 dataverse_recon.py --base-url https://host/Org \
+    --cookie-file ./session.cookie --proxy 127.0.0.1:8080 \
+    --check-access --warm-proxy --html
+
+python3 dataverse_recon.py --list-checks    # every check id
 ```
 
 ---
