@@ -1,0 +1,91 @@
+# Assessment output. These directories contain real data retrieved from the
+# target: sample records, user directories, recovered credentials and full
+# request logs. Never commit them.
+assessment_output/
+recon_output/
+demo_output/
+output/
+*_output/
+assessment/
+
+# Individual output artefacts, in case they are written outside a directory
+assessment_report.html
+findings.md
+findings.csv
+secret_findings.*
+users.*
+whoami.json
+request_log.*
+entity_access_matrix.*
+sensitive_table_checks.*
+environment_variable_*.json
+impersonation_results.json
+report_definition_findings.json
+webresource_findings.json
+function_probe_results.json
+request_skeletons.txt
+
+# Credentials and engagement config
+*.cookie
+cookies.txt
+.env
+targets.txt
+scope.txt
+
+# Python
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+
+# Split toolkit (dv_*.py) output. Same rule: this is the client's data.
+dv_output/
+assessment/
+entities.json
+entities.csv
+entities_accessible.txt
+secret_records.*
+table_read_summary.csv
+functions.*
+actions.*
+actions_custom.*
+cloud_flows.csv
+identity.json
+privileges.csv
+impersonation_results.csv
+misconfig_*.csv
+misconfig_*.json
+portal_permissions.csv
+unsecure_plugin_config.csv
+environment_variables.csv
+columns_*.csv
+columns_*.json
+bypass_*.csv
+form_hidden_fields.csv
+legacy_endpoints.csv
+discovery_instances.*
+anonymous_baseline.csv
+anonymous_secrets.csv
+version_diff.csv
+sources_index.csv
+sources_secrets.csv
+assemblies.csv
+assembly_strings.csv
+function_response_secrets.csv
+flow_definition_secrets.csv
+request_log_*.csv
+request_log_*.json
+function_requests.http
+action_requests.http
+
+# Recovered source and data: compiled assemblies, client-side code, report
+# definitions, flow definitions and raw table rows. Never commit these.
+assemblies/
+sources/
+records/
+*.dll
+*.rdl
+
+# Per-module HTML reports and the overview page.
+index.html
+report_*.html

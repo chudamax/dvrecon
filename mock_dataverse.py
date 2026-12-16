@@ -137,6 +137,25 @@ def b64(s):
     return base64.b64encode(s.encode()).decode()
 
 
+# A stand-in for a compiled plug-in assembly: a real PE/MZ header followed by
+# the kind of strings a .NET assembly carries, including a credential compiled
+# into the source. Enough to exercise export and string scanning end to end.
+FAKE_ASSEMBLY = (
+    b"MZ\x90\x00\x03\x00\x00\x00\x04\x00\x00\x00\xff\xff\x00\x00"
+    + b"\x00" * 48
+    + b"PE\x00\x00\x4c\x01\x03\x00"
+    + b"\x00" * 32
+    + "\x00".join("Contoso.Crm.Plugins.MandateSync").encode()
+    + b"\x00\x00"
+    + b"CreateOrganizationService\x00"
+    + b"https://int-gateway.contoso-internal.local/api/v2\x00"
+    + b"Server=SQLCRM01.corp.contoso.local;Initial Catalog=gw;"
+      b"User ID=gw_writer;Password=Gw!2024#Prod;\x00"
+    + b"AKIAIOSFODNN7EXAMPLE\x00"
+    + b"\x00" * 64
+)
+
+
 # path -> (status, body). Anything not listed returns 403, mimicking a
 # correctly-restricted table.
 def collection(rows):
@@ -162,11 +181,48 @@ ROUTES = {
         {"uniquename": "contosoltd", "customizationprefix": "contoso"}]),
     "workflows": lambda q: collection([
         {"uniquename": "contoso_ApproveMandate", "name": "Approve Mandate", "category": 3,
-         "statecode": 1, "type": 1},
+         "statecode": 1, "type": 1, "workflowid": "wf-1", "primaryentity": "contoso_paymentmandate"},
         {"uniquename": "contoso_NightlySync", "name": "Nightly Sync to Gateway", "category": 5,
-         "statecode": 1, "type": 1}]),
+         "statecode": 1, "type": 1, "workflowid": "wf-2",
+         "primaryentity": "contoso_paymentmandate"}]),
+    # A cloud flow definition with a credential inline in an HTTP action header.
+    "workflows(wf-2)": lambda q: (200, {
+        "workflowid": "wf-2", "name": "Nightly Sync to Gateway",
+        "clientdata": json.dumps({"properties": {"definition": {"actions": {
+            "HTTP_Post_Mandates": {"type": "Http", "inputs": {
+                "method": "POST",
+                "uri": "https://int-gateway.contoso-internal.local/api/v2/mandates",
+                "headers": {"Authorization": "Basic c3ZjX2dhdGV3YXk6R3chMjAyNCNQcm9k",
+                            "x-api-key": "a7F2kQ9xLm4ZpR8vTnB3cYd6WgJ5hS1e"}}}}}}})}),
     "customapis": lambda q: collection([
-        {"uniquename": "contoso_ResetCustomerPortalPassword", "name": "Reset Portal Password"}]),
+        {"uniquename": "contoso_ResetCustomerPortalPassword", "name": "Reset Portal Password",
+         "isfunction": False, "executeprivilegename": None, "bindingtype": 0,
+         "boundentitylogicalname": None, "isprivate": False,
+         "customapiid": "capi-1"},
+        {"uniquename": "contoso_GetIntegrationSettings", "name": "Get Integration Settings",
+         "isfunction": True, "executeprivilegename": "prvReadcontoso_integrationconfig",
+         "bindingtype": 0, "boundentitylogicalname": None, "isprivate": False,
+         "customapiid": "capi-2"},
+        {"uniquename": "contoso_LookupDossier", "name": "Lookup Dossier",
+         "isfunction": True, "executeprivilegename": "prvContosoLookupDossier",
+         "bindingtype": 0, "boundentitylogicalname": None, "isprivate": False,
+         "customapiid": "capi-3"}]),
+
+    # --- plug-in registration chain: operation -> C# -> assembly ---
+    "sdkmessages": lambda q: collection([
+        {"name": "contoso_GetIntegrationSettings", "sdkmessageid": "msg-1"},
+        {"name": "contoso_ResetCustomerPortalPassword", "sdkmessageid": "msg-2"}]),
+    "sdkmessageprocessingsteps": lambda q: collection([
+        {"name": "contoso_GetIntegrationSettings step", "stage": 30, "mode": 0, "rank": 1,
+         "statecode": 0, "configuration": "{\"gatewayKey\":\"a7F2kQ9xLm4ZpR8vTnB3cYd6WgJ5hS1e\"}",
+         "_sdkmessageid_value": "msg-1", "_plugintypeid_value": "pt-1"},
+        {"name": "contoso_ResetCustomerPortalPassword step", "stage": 30, "mode": 0, "rank": 1,
+         "statecode": 0, "configuration": "", "_sdkmessageid_value": "msg-2",
+         "_plugintypeid_value": "pt-1"}]),
+    "plugintypes": lambda q: collection([
+        {"plugintypeid": "pt-1", "typename": "Contoso.Crm.Plugins.MandateSync",
+         "friendlyname": "Mandate Sync", "assemblyname": "Contoso.Crm.Plugins",
+         "version": "1.4.0.0", "_pluginassemblyid_value": "pa-1"}]),
 
     # --- deliberately exposed sensitive tables ---
     "secureconfigurations": lambda q: collection([
@@ -200,6 +256,17 @@ ROUTES = {
         {"schemaname": "contoso_GatewayApiKey",
          "value": "AKIAIOSFODNN7EXAMPLE"}]),
 
+    # Readable compiled code: the single highest-value source-recovery finding.
+    "pluginassemblies(pa-1)": lambda q: (200, (
+        {"pluginassemblyid": "pa-1", "content": base64.b64encode(FAKE_ASSEMBLY).decode()}
+        if "content" in (q or "") else
+        {"pluginassemblyid": "pa-1", "name": "Contoso.Crm.Plugins", "version": "1.4.0.0",
+         "isolationmode": 2, "publickeytoken": "a1b2c3d4e5f60718", "sourcetype": 0,
+         "description": "Integration plug-ins"})),
+    "pluginassemblies": lambda q: collection([
+        {"pluginassemblyid": "pa-1", "name": "Contoso.Crm.Plugins", "version": "1.4.0.0",
+         "isolationmode": 2, "publickeytoken": "a1b2c3d4e5f60718"}]),
+
     # --- custom table data ---
     "contoso_integrationconfigs": lambda q: collection([
         {"contoso_integrationconfigid": "ic-1", "contoso_name": "Gateway",
@@ -217,8 +284,7 @@ ROUTES = {
             "credentials": {"user": "svc_gateway", "password": "Gw!2024#Prod"}}}),
 }
 
-DENIED = {"pluginassemblies", "audits", "roleprivileges", "customapiprivileges",
-          "sdkmessageprocessingsteps", "sdkmessagefilters", "plugintypes",
+DENIED = {"audits", "roleprivileges", "customapiprivileges", "sdkmessagefilters",
           "fieldsecurityprofiles", "fieldpermissions", "mailboxes", "savedqueries",
           "userqueries", "connectionreferences", "organizations",
           "activitymimeattachments", "contoso_paymentmandates"}
