@@ -50,7 +50,17 @@ ENTITIES = [
      "DisplayName": {"LocalizedLabels": [{"Label": "Payment Mandate"}]},
      "IsCustomEntity": True, "EntitySetName": "contoso_paymentmandates",
      "ObjectTypeCode": 10342, "IsAuditEnabled": {"Value": True}, "IsPrivate": False},
+    # A table the platform will not serve as a collection. Real environments
+    # have several; they must be reported as a definitive answer about the
+    # table, not as an error that looks like a coverage gap.
+    {"LogicalName": "contoso_auditpartition",
+     "DisplayName": {"LocalizedLabels": [{"Label": "Audit Partition"}]},
+     "IsCustomEntity": True, "EntitySetName": "contoso_auditpartitions",
+     "ObjectTypeCode": 10355, "IsAuditEnabled": {"Value": False}, "IsPrivate": False},
 ]
+
+# EntitySets that answer 400 with the platform's "no collection read" wording.
+NO_LIST_READ = {"contoso_auditpartitions"}
 
 ATTRS = {
     "contoso_integrationconfig": [
@@ -370,6 +380,10 @@ class Handler(BaseHTTPRequestHandler):
                  "contoso_mandate_dossier": {"contoso_name": "Mandate 7781",
                                          "contoso_bankaccount": "GB29NWBK60161331926819"}}]})
 
+        if base in NO_LIST_READ:
+            return self._send(400, {"error": {"message":
+                "The 'RetrieveMultiple' method does not support entities of type "
+                "'contoso_auditpartition'."}})
         if base in NOT_FOUND:
             return self._send(404, {"error": {"message": "Resource not found for the segment"}})
         if base in DENIED:

@@ -74,7 +74,8 @@ import dvchecks
 from dvcommon import (add_common_args, setup, finish, write_json, write_csv, status_word, api,
                       walk_for_secrets, record_id_of, scan_value, is_secret_field_name,
                       access_state, error_message, missing_privilege, cell, get_with_select,
-                      CONFIDENCE_ORDER, emit_report, report_page)
+                      CONFIDENCE_ORDER, emit_report, report_page, not_queryable,
+                      unsupported_reason)
 
 SCRIPT = "misconfig"
 
@@ -107,9 +108,11 @@ def probe(ctx, table, top):
     if table.get("select"):
         path += "&$select=%s" % table["select"]
     res = ctx.http.get(api(ctx.base_url, path), timeout=60)
-    if res["status"] == 400:
+    if res["status"] == 400 and not not_queryable(res):
         # A $select naming a column this version does not have fails the whole
-        # request; retry bare so the table is not misreported as broken.
+        # request; retry bare so the table is not misreported as broken. A table
+        # with no collection-level read is skipped here: retrying loses the
+        # platform's explanation and the answer would not change.
         res = ctx.http.get(api(ctx.base_url, "%s?$top=%d" % (table["set"], top)), timeout=60)
 
     records = []
@@ -129,6 +132,7 @@ def probe(ctx, table, top):
         "RowsReturned": len(records), "Observations": len(hits),
         "MissingPrivilege": missing_privilege(res) if state == "DENIED" else "",
         "Note": "" if state in ("ACCESSIBLE", "DENIED")
+                else unsupported_reason(res) if state == "UNSUPPORTED"
                 else (error_message(res) or status_word(res))[:200],
     }
     return row, records, hits
@@ -151,6 +155,8 @@ def sweep(ctx, tables, top, label):
                                             if row["MissingPrivilege"] else "")
         elif row["Access"] == "NOT_FOUND":
             word = "not present in this environment"
+        elif row["Access"] == "UNSUPPORTED":
+            word = "no collection-level read for this table type"
         elif row["Access"] == "THROTTLED":
             word = "429 THROTTLED -- INCONCLUSIVE, not a denial"
         else:
@@ -378,6 +384,10 @@ def main():
     print("  ACCESSIBLE    %d" % len(accessible))
     print("  denied        %d" % sum(1 for r in rows if r["Access"] == "DENIED"))
     print("  not present   %d" % len(absent))
+    unsupported = [r for r in rows if r["Access"] == "UNSUPPORTED"]
+    if unsupported:
+        print("  no list read  %d  (platform does not support RetrieveMultiple for these)"
+              % len(unsupported))
     if throttled:
         print("  THROTTLED     %d  <- INCONCLUSIVE, re-run with --delay" % len(throttled))
 

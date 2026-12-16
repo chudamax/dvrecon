@@ -1032,6 +1032,13 @@ def access_state(res):
     """
     One word for what a GET established. THROTTLED and ERROR are deliberately
     distinct from DENIED: neither is evidence that access is refused.
+
+    UNSUPPORTED is distinct from both. Some tables cannot be queried as a
+    collection at all -- the platform answers "The 'RetrieveMultiple' method
+    does not support entities of type 'x'", or the set is not valid for a read.
+    That is a definitive answer about the table, not a failure to determine
+    access, so reporting it as ERROR would inflate the coverage gaps with rows
+    that are not gaps. There is nothing to retry and nothing to follow up.
     """
     if res.get("error"):
         return "ERROR"
@@ -1044,7 +1051,42 @@ def access_state(res):
         return "DENIED"
     if s == 404:
         return "NOT_FOUND"
+    if s == 400 and not_queryable(res):
+        return "UNSUPPORTED"
     return "ERROR"
+
+
+# The platform's own wording when a table has no collection-level read. The
+# message is matched rather than the status, because a 400 otherwise means a
+# malformed request -- which IS worth reporting as an error.
+NOT_QUERYABLE_RE = re.compile(
+    r"RetrieveMultiple.{0,40}?does not support entities of type"
+    r"|does not support entities of type"
+    r"|is not valid for (?:read|retrieve)"
+    r"|cannot be used in a query"
+    r"|no attributes.{0,30}valid for read",
+    re.I | re.S)
+
+
+def not_queryable(res):
+    """True when the response says this table has no collection-level read."""
+    return bool(NOT_QUERYABLE_RE.search(error_message(res) or ""))
+
+
+def unsupported_reason(res):
+    """
+    A short, stable reason for an UNSUPPORTED table, rather than a truncated
+    copy of the platform's sentence. The full text stays in the JSON output.
+    """
+    msg = error_message(res) or ""
+    m = re.search(r"does not support entities of type '?([A-Za-z0-9_]+)", msg, re.I)
+    if m:
+        return "RetrieveMultiple not supported for this table type"
+    if re.search(r"is not valid for (?:read|retrieve)", msg, re.I):
+        return "table is not valid for read"
+    if re.search(r"cannot be used in a query", msg, re.I):
+        return "table cannot be used in a query"
+    return "no collection-level read for this table"
 
 
 def get_with_select(http, base_url, path, fields, query="", collection=True,

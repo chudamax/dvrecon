@@ -408,7 +408,7 @@ MODULE_CSS = r"""
 /* access-state pills, the per-module equivalent of a check outcome */
 .p-ac-ACCESSIBLE{color:var(--crit); background:var(--crit-bg); border-color:var(--crit-br)}
 .p-ac-DENIED{color:var(--pass); background:var(--pass-bg); border-color:var(--pass-br)}
-.p-ac-NOT_FOUND,.p-ac-NO_ENTITYSET,.p-ac-NOT_CHECKED{
+.p-ac-NOT_FOUND,.p-ac-NO_ENTITYSET,.p-ac-NOT_CHECKED,.p-ac-UNSUPPORTED{
   color:var(--info); background:var(--info-bg); border-color:var(--info-br)}
 .p-ac-THROTTLED,.p-ac-ERROR{color:var(--med); background:var(--med-bg); border-color:var(--med-br)}
 .p-ac-UNGATED{color:var(--crit); background:var(--crit-bg); border-color:var(--crit-br)}

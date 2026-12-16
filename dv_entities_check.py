@@ -94,7 +94,7 @@ from dvcommon import (add_common_args, setup, finish, write_json, write_csv, sta
                       fetch_entity_definitions, fetch_service_document_sets, access_state,
                       error_message, missing_privilege, emit_report, report_page,
                       is_secret_field_name, walk_for_secrets, record_id_of, safe_filename,
-                      cell, get_with_select, quote, CONFIDENCE_ORDER)
+                      cell, get_with_select, quote, CONFIDENCE_ORDER, unsupported_reason)
 
 SCRIPT = "entities"
 
@@ -169,6 +169,12 @@ def check_access(http, base_url, row):
             row["RecordCount"] = count
     elif state == "DENIED":
         row["MissingPrivilege"] = missing_privilege(res)
+    elif state == "UNSUPPORTED":
+        # A short, stable reason beats a truncated copy of the platform's
+        # sentence in the CSV and on screen. ErrorDetail is not in COLUMNS, so
+        # the verbatim text survives in entities.json only.
+        row["Note"] = unsupported_reason(res)
+        row["ErrorDetail"] = error_message(res)
     elif state in ("ERROR", "THROTTLED", "NOT_FOUND"):
         row["Note"] = (error_message(res) or status_word(res))[:200]
     return row
@@ -185,7 +191,7 @@ def report_line(row):
         extra = row["Note"][:60]
     marker = "[+]" if state == "ACCESSIBLE" else "   "
     with _lock:
-        print("    %s %-10s %-48s %s" % (marker, state, row["EntitySetName"][:48], extra))
+        print("    %s %-11s %-46s %s" % (marker, state, row["EntitySetName"][:46], extra))
 
 
 def build_inventory(ctx, custom_only=False, include=None, exclude=None, access=True,
@@ -535,10 +541,13 @@ def print_summary(rows, columns, flagged_cols, blobs, secured, all_flagged, all_
     print("SUMMARY")
     print("=" * 78)
     print("  Tables")
-    for state in ("ACCESSIBLE", "DENIED", "NOT_FOUND", "ERROR", "THROTTLED", "NO_ENTITYSET",
-                  "NOT_CHECKED"):
+    for state in ("ACCESSIBLE", "DENIED", "UNSUPPORTED", "NOT_FOUND", "ERROR", "THROTTLED",
+                  "NO_ENTITYSET", "NOT_CHECKED"):
         if by_state.get(state):
             print("      %-13s %d" % (state, len(by_state[state])))
+    if by_state.get("UNSUPPORTED"):
+        print("      (UNSUPPORTED: the platform has no collection-level read for these tables.")
+        print("       A definitive answer about the table, not a failed check -- nothing to retry.)")
 
     if custom_acc:
         print("\n  Readable CUSTOM tables (the client's own data model), largest first:")
@@ -605,6 +614,9 @@ def print_summary(rows, columns, flagged_cols, blobs, secured, all_flagged, all_
               % skipped)
     if errors:
         print("  [!] %d table(s) denied their column metadata." % len(errors))
+    if by_state.get("ERROR"):
+        print("  [!] %d table(s) returned an unexpected error; see the Note column."
+              % len(by_state["ERROR"]))
 
 
 def main():
@@ -873,8 +885,27 @@ def main():
             rep.limits("%d table(s) returned HTTP 429 after the retry budget was exhausted. "
                        "Those are untested, not inaccessible." % len(by_state["THROTTLED"]))
         if by_state.get("ERROR"):
-            rep.limits("%d table(s) could not be probed because of an error; see the Note "
-                       "column." % len(by_state["ERROR"]))
+            rep.limits("%d table(s) could not be probed because of an unexpected error; see "
+                       "the Note column. These are undetermined, not denied."
+                       % len(by_state["ERROR"]))
+        if by_state.get("UNSUPPORTED"):
+            # Deliberately NOT a coverage gap: the platform gave a definitive
+            # answer, so there is nothing left to test on these tables.
+            rep.section("Tables with no collection-level read",
+                        rep.table(by_state["UNSUPPORTED"],
+                                  ["LogicalName", "EntitySetName", "IsCustomEntity",
+                                   "HTTPStatus", "Note"],
+                                  wrap_columns=("Note",))
+                        + rep.note("The platform answered that it does not support "
+                                   "RetrieveMultiple for these table types, so they cannot be "
+                                   "queried as a collection at all. That is a definitive "
+                                   "answer about the table rather than a failed check: there "
+                                   "is nothing to retry and no privilege that would change "
+                                   "it. Individual records may still be retrievable by id, "
+                                   "and where one hangs off a readable table, "
+                                   "dv_bypass_check.py may reach it by traversal."),
+                        count="%d table(s)" % len(by_state["UNSUPPORTED"]),
+                        open_by_default=False)
         if args.custom_only:
             rep.limits("Only custom tables were assessed (--custom-only). The sensitive "
                        "BUILT-IN tables are covered by dv_misconfig_check.py.")
