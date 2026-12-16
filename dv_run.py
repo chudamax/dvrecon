@@ -47,25 +47,16 @@ EXAMPLES
 """
 
 import argparse
-import csv
 import os
 import subprocess
 import sys
 import time
 
+# read_csv_rows also raises the csv field-size limit on import: secret_records.csv
+# holds a whole record per field and overflows the module default.
+from dvcommon import read_csv_rows as read_rows
+
 HERE = os.path.dirname(os.path.abspath(__file__))
-
-
-def read_rows(out_dir, name):
-    """Reads one of the CSVs a step wrote. Absent file -> no rows."""
-    path = os.path.join(out_dir, name)
-    if not os.path.isfile(path):
-        return []
-    try:
-        with open(path, newline="", encoding="utf-8") as f:
-            return list(csv.DictReader(f))
-    except OSError:
-        return []
 
 
 def truthy(value):
@@ -327,8 +318,17 @@ def main():
             print("\n[*] Overview report: %s" % index)
             for tone, heading, _ in highlights:
                 print("    [%s] %s" % (tone, heading))
-        except (ImportError, ValueError, OSError) as e:
-            print("\n[!] Could not build the overview page: %s" % e)
+        except Exception as e:                      # noqa: BLE001
+            # The overview only summarises what the steps already wrote. Every
+            # step has finished by this point, so a failure here must not
+            # discard a completed assessment -- deliberately broad, and it
+            # reports what survived rather than just the error.
+            print("\n[!] Could not build the overview page: %s: %s"
+                  % (type(e).__name__, e))
+            print("    Every step above has already written its own CSV, JSON and HTML into")
+            print("    %s/ -- that output is complete and unaffected. Only the combined"
+                  % args.out_dir)
+            print("    index.html is missing; open the individual report_*.html files instead.")
 
     elapsed = time.time() - started
     print("\n" + "=" * 78)

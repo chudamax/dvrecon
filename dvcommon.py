@@ -582,6 +582,49 @@ def write_csv(rows, path, columns):
             w.writerow([row.get(c, "") for c in columns])
 
 
+def _raise_csv_field_limit():
+    """
+    Python's csv module caps a single field at 131072 bytes and raises
+    _csv.Error beyond it. This toolkit deliberately writes whole records into one
+    field -- secret_records.csv carries the complete JSON of every flagged row,
+    which is the entire point of that file -- so a wide Dataverse row exceeds the
+    cap and the reader dies on output it produced itself.
+
+    sys.maxsize overflows the C long on some platforms, so step down until one
+    is accepted, which is the documented idiom.
+    """
+    limit = sys.maxsize
+    while True:
+        try:
+            csv.field_size_limit(limit)
+            return limit
+        except OverflowError:
+            limit //= 10
+
+
+_raise_csv_field_limit()
+
+
+def read_csv_rows(path_or_dir, name=None):
+    """
+    Reads a CSV this toolkit wrote, as a list of dicts. Give a full path, or a
+    directory plus a file name. A missing file is not an error -- a step that
+    did not run simply wrote nothing -- so it returns no rows.
+
+    Never raises: a caller reading several of these to summarise a run should not
+    lose the whole summary because one file is unreadable.
+    """
+    path = os.path.join(path_or_dir, name) if name else path_or_dir
+    if not os.path.isfile(path):
+        return []
+    try:
+        with open(path, newline="", encoding="utf-8") as f:
+            return list(csv.DictReader(f))
+    except (OSError, UnicodeDecodeError, csv.Error) as e:
+        print("[!] Could not read %s: %s" % (os.path.basename(path), e), file=sys.stderr)
+        return []
+
+
 def display_name_text(field):
     labels = (field or {}).get("LocalizedLabels") or []
     return labels[0].get("Label") if labels else None

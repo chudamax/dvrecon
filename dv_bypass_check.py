@@ -65,7 +65,7 @@ from xml.etree import ElementTree as ET
 from dvcommon import (add_common_args, setup, finish, write_csv, write_json, status_word, api,
                       walk_for_secrets, record_id_of, load_json_if_exists, cell, quote,
                       access_state, error_message, get_with_select, CONFIDENCE_ORDER,
-                      emit_report, report_page)
+                      emit_report, report_page, read_csv_rows)
 import dv_entities_check
 
 SCRIPT = "bypass"
@@ -455,14 +455,7 @@ def main():
 
     fls_rows = []
     if not args.skip_fls:
-        secured = []
-        import csv as _csv
-        path = ctx.path("columns_secured.csv")
-        try:
-            with open(path) as f:
-                secured = list(_csv.DictReader(f))
-        except OSError:
-            pass
+        secured = read_csv_rows(ctx.path("columns_secured.csv"))
         fls_rows = test_field_security(ctx, secured, readable_sets, args.limit)
 
     form_rows = []
