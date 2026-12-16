@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-dv_functions.py -- custom OData Functions, reachability and source   READ-ONLY
+dv_functions_check.py -- custom OData Functions                      READ-ONLY
 
-Step 3 of the split toolkit. Lists every custom Function, decides who can call
+Phases 2 and 4 of the methodology. Lists every custom Function, decides who can call
 each one, traces it to the compiled C# that implements it, and exports those
 assemblies to the file system.
 
@@ -46,10 +46,10 @@ OUTPUT (in --out-dir)
   function_requests.http            ready-to-review GET requests
 
 EXAMPLES
-  python3 dv_functions.py --base-url https://host/Org --cookie-file session.cookie
-  python3 dv_functions.py --base-url https://host/Org --cookie-file s.cookie \\
+  python3 dv_functions_check.py --base-url https://host/Org --cookie-file session.cookie
+  python3 dv_functions_check.py --base-url https://host/Org --cookie-file s.cookie \\
       --probe --export-dll
-  python3 dv_functions.py --base-url https://host/Org --token "$TOKEN" --all-operations
+  python3 dv_functions_check.py --base-url https://host/Org --token "$TOKEN" --all-operations
 """
 
 import argparse

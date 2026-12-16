@@ -26,20 +26,38 @@ question and share an output directory.
 | `dataverse_recon.py` | The original all-in-one runner, unchanged in behaviour. Produces the single combined report with the full check catalogue. |
 | `dv_run.py` | Runs the scripts below in methodology order into one output directory, then builds the overview page. |
 
-### The scripts
+### The checks
+
+One script per subject, each complete for that subject end to end.
 
 | Script | Question it answers | Phase |
 |---|---|---|
-| `dv_identity.py` | Who am I, what privileges do I hold, who else exists, and **can I become them**? | 2 |
-| `dv_entities.py` | What tables exist, and which can this identity read? | 1 |
-| `dv_columns.py` | Which columns look like credential storage — *including on tables whose rows are denied*? | 1 |
-| `dv_misconfig.py` | The low-hanging fruit: which platform tables are readable that never should be? | 3 |
-| `dv_functions.py` | Which custom Functions can this identity call, and is their compiled source retrievable? | 2, 4 |
-| `dv_actions.py` | Same, for the operations that change state. Never invoked. | 2, 4 |
-| `dv_dump.py` | Read every accessible table in full and find the credentials in it. | 5 |
-| `dv_bypass.py` | What did a denied read not actually protect? | 6 |
-| `dv_sources.py` | Recover the client's own source code to the file system. | 4 |
-| `dv_surface.py` | Legacy endpoints, sibling organisations, and the anonymous baseline. | 7 |
+| `dv_identity_check.py` | Who am I, what privileges do I hold, who else exists, and **can I become them**? | 2 |
+| `dv_entities_check.py` | Everything about tables: what exists, who can read it, which columns look like credential storage, and what the rows hold. | 1, 5 |
+| `dv_misconfig_check.py` | The low-hanging fruit: which platform tables are readable that never should be? | 3 |
+| `dv_functions_check.py` | Which custom Functions can this identity call, and is their compiled source retrievable? | 2, 4 |
+| `dv_actions_check.py` | Same, for the operations that change state. Never invoked. | 2, 4 |
+| `dv_bypass_check.py` | What did a denied read not actually protect? | 6 |
+| `dv_sources_check.py` | Recover the client's own source code to the file system. | 4 |
+| `dv_surface_check.py` | Legacy endpoints, sibling organisations, and the anonymous baseline. | 7 |
+
+#### `dv_entities_check.py` runs in four stages
+
+1. **Export** — every table from `EntityDefinitions` as JSON and CSV, falling
+   back to the service document if metadata is denied.
+2. **Read check** — one GET per table. A denial carries the privilege that
+   would open it, taken from the platform's own 403 message at no extra request.
+3. **Columns** — credential-named, File/Image and field-secured columns. *This
+   is the stage that works when everything else is denied*: column names are
+   metadata and are readable even where the rows are not, so it maps credential
+   storage regardless of row-level access.
+4. **Data** — `--read-data`: reads every accessible table in full and reports
+   the complete record wherever credential material is found. Opt-in, because
+   it is the slow stage and it writes the client's data to disk.
+
+Keeping these together is what lets the report say *"this table's rows are
+denied, but its metadata names a credential column"* — a correlation that
+separate scripts could not make.
 
 Every script takes the same target, authentication and network options, so the
 command lines are interchangeable:
@@ -60,10 +78,9 @@ an `index.html` that links them:
 
 ```
 index.html              overview: target, identity, the severe findings, links
-report_identity.html    report_functions.html    report_bypass.html
-report_entities.html    report_actions.html      report_sources.html
-report_columns.html     report_dump.html         report_surface.html
-report_misconfig.html
+report_identity.html    report_functions.html   report_bypass.html
+report_entities.html    report_actions.html     report_sources.html
+report_misconfig.html                           report_surface.html
 ```
 
 `dv_run.py` passes `--html` to every step by default (`--no-html` to turn it
@@ -109,24 +126,28 @@ python3 dv_run.py \
 # then open ./assessment/index.html
 ```
 
-`--profile quick` runs the cheap pass (identity, inventory, misconfiguration
-sweep, anonymous baseline). `--profile full` adds the opt-in active checks.
-`--dry-run` prints each command line and sends nothing.
+`--profile quick` is the cheap pass: identity, table inventory, the
+misconfiguration sweep and the anonymous baseline, with no table read in full.
+`--profile standard` (default) runs all eight and reads table contents.
+`--profile full` adds every opt-in check. `--dry-run` prints each command line
+and sends nothing.
 
 Scripts run standalone too, and in any order — each reads what earlier ones
 wrote from the shared `--out-dir` and rebuilds what it needs if it is absent:
 
 ```bash
-python3 dv_entities.py  --base-url https://host/Org --cookie-file s.cookie --custom-only
-python3 dv_dump.py      --base-url https://host/Org --cookie-file s.cookie --max-rows 500
-python3 dv_functions.py --base-url https://host/Org --cookie-file s.cookie --probe --export-dll
+python3 dv_entities_check.py  --base-url https://host/Org --cookie-file s.cookie \
+    --custom-only --read-data --max-rows 500
+python3 dv_functions_check.py --base-url https://host/Org --cookie-file s.cookie \
+    --probe --export-dll
+python3 dv_bypass_check.py    --base-url https://host/Org --cookie-file s.cookie --fetchxml
 ```
 
 ---
 
 ## The three checks worth knowing about
 
-**Impersonation** (`dv_identity.py --test-impersonation`) is the highest-impact
+**Impersonation** (`dv_identity_check.py --test-impersonation`) is the highest-impact
 single test in the methodology and costs one GET. It is gated by
 `prvActOnBehalfOfAnotherUser`, intended for a handful of integration accounts.
 Where it has leaked into a broadly assigned role, that principal can execute any
@@ -135,13 +156,13 @@ result understates the reachable surface and the engagement should be re-scoped
 around it. **Requires explicit sign-off:** the platform logs each request as the
 impersonated user.
 
-**The anonymous baseline** (`dv_surface.py`) repeats the core probes with no
+**The anonymous baseline** (`dv_surface_check.py`) repeats the core probes with no
 credentials at all. Dataverse requires authentication by default, so data
 returned anonymously is an *incident*, not a finding — there is no access
 control left to bypass. Seven requests, and the cheapest way to turn an
 inventory into a finding.
 
-**Function probing** (`dv_functions.py --probe`) is the one soft edge in the
+**Function probing** (`dv_functions_check.py --probe`) is the one soft edge in the
 read-only guarantee. OData says Functions are side-effect-free and Dataverse
 surfaces an operation as a Function only when its author marked it as one — but
 nothing stops that author's C# from writing anyway. Safe by convention, not by

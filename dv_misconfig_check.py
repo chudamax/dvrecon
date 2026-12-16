@@ -1,8 +1,8 @@
 #!/usr/bin/env python3
 """
-dv_misconfig.py -- platform misconfiguration sweep (low-hanging fruit) READ-ONLY
+dv_misconfig_check.py -- platform misconfiguration sweep (low-hanging fruit) READ-ONLY
 
-Step 5 of the split toolkit. A curated set of built-in tables and settings that
+Phase 3 of the methodology. A curated set of built-in tables and settings that
 a normal business user should never be able to read. Each is one small $top GET,
 so the whole sweep is cheap, and anything that comes back is a finding whose
 cause is almost always a single over-broad security role granting
@@ -63,9 +63,9 @@ OUTPUT (in --out-dir)
   environment_variables.csv   definitions and values, with detections
 
 EXAMPLES
-  python3 dv_misconfig.py --base-url https://host/Org --cookie-file session.cookie
-  python3 dv_misconfig.py --base-url https://host/Org --cookie-file s.cookie --top 10
-  python3 dv_misconfig.py --base-url https://host/Org --token "$TOKEN" --skip-portal
+  python3 dv_misconfig_check.py --base-url https://host/Org --cookie-file session.cookie
+  python3 dv_misconfig_check.py --base-url https://host/Org --cookie-file s.cookie --top 10
+  python3 dv_misconfig_check.py --base-url https://host/Org --token "$TOKEN" --skip-portal
 """
 
 import argparse
@@ -533,7 +533,8 @@ def main():
         if args.skip_env_vars:
             rep.limits("Environment variables were not checked (--skip-env-vars).")
         rep.limits("Each table was sampled at $top=%d, which is evidence rather than a full "
-                   "read. dv_dump.py reads accessible tables in full." % args.top)
+                   "read. dv_entities_check.py --read-data reads accessible tables in "
+                   "full." % args.top)
 
     emit_report(ctx, page)
     finish(ctx, SCRIPT)

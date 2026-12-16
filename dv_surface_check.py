@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-dv_surface.py -- alternate and adjacent surface                      READ-ONLY
+dv_surface_check.py -- alternate and adjacent surface                      READ-ONLY
 
 Phase 7 of the methodology. The current Web API is not the only way in, and the
 organisation under test is not necessarily the only organisation reachable.
@@ -46,10 +46,10 @@ OUTPUT (in --out-dir)
   version_diff.csv           same collection across API versions (--diff-versions)
 
 EXAMPLES
-  python3 dv_surface.py --base-url https://host/Org --cookie-file session.cookie
-  python3 dv_surface.py --base-url https://host/Org --cookie-file s.cookie \\
+  python3 dv_surface_check.py --base-url https://host/Org --cookie-file session.cookie
+  python3 dv_surface_check.py --base-url https://host/Org --cookie-file s.cookie \\
       --discovery --diff-versions
-  python3 dv_surface.py --base-url https://host/Org --anon-only
+  python3 dv_surface_check.py --base-url https://host/Org --anon-only
 """
 
 import argparse

@@ -1,5 +1,6 @@
 """
-Shared logic for the custom-operation scripts (dv_functions.py, dv_actions.py).
+Shared logic for the custom-operation scripts: dv_functions_check.py and
+dv_actions_check.py.
 
 A Function and an Action are the same object in $metadata and differ in exactly
 two ways that matter to an assessment:

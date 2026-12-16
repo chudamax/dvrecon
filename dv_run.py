@@ -2,38 +2,41 @@
 """
 dv_run.py -- run the split scripts in order, into one output directory  READ-ONLY
 
-A thin orchestrator. It runs each dv_*.py as a separate process with the target
-and authentication arguments you give it, in the order the methodology expects,
-so that later scripts can use what earlier ones wrote (dv_entities.py writes
-entities.json, which dv_dump.py, dv_columns.py and dv_bypass.py all read).
+A thin orchestrator. It runs each dv_*_check.py as a separate process with the
+target and authentication arguments you give it, in the order the methodology
+expects, so later scripts can use what earlier ones wrote (dv_entities_check.py
+writes entities.json and columns_secured.csv, which dv_bypass_check.py reads).
 
 ORDER, AND WHY
-  1. dv_identity    establishes the identity and privilege set that EVERY later
-                    verdict is interpreted against. Getting this wrong
-                    invalidates everything downstream, so it runs first.
-  2. dv_entities    the inventory, plus which tables this identity can read.
-  3. dv_columns     column metadata -- works even for tables whose rows are
-                    denied, so it does not depend on step 2 succeeding.
-  4. dv_misconfig   the cheap platform-misconfiguration sweep.
-  5. dv_functions   custom Functions: verdict, implementation, assemblies.
-  6. dv_actions     custom Actions: verdict from the privilege model only.
-  7. dv_dump        reads the accessible tables in full and hunts credentials.
-  8. dv_bypass      what a denied read did not actually protect.
-  9. dv_sources     recovers the client's own source code to disk.
- 10. dv_surface     legacy endpoints, sibling orgs, the anonymous baseline.
+  1. identity    establishes the identity and privilege set that EVERY later
+                 verdict is interpreted against. Getting this wrong invalidates
+                 everything downstream, so it runs first.
+  2. entities    the complete table assessment: export, per-table read check,
+                 credential-bearing columns, and (with --read-data) the full
+                 contents of everything readable.
+  3. misconfig   the cheap platform-misconfiguration sweep over built-in tables.
+  4. functions   custom Functions: verdict, implementation, assemblies.
+  5. actions     custom Actions: verdict from the privilege model only, never
+                 invoked.
+  6. bypass      what a denied read did not actually protect. Runs after
+                 entities because it needs the denied list and the secured
+                 columns.
+  7. sources     recovers the client's own source code to disk.
+  8. surface     legacy endpoints, sibling orgs, the anonymous baseline.
 
   Each script writes its own request log, so the evidence trail stays
   attributable per step rather than merging into one undifferentiated list.
 
 PROFILES
-  --profile quick   1,2,4,10   -- the cheap pass. Inventory, low-hanging fruit
-                                  and the anonymous baseline.
-  --profile standard (default)  everything except the opt-in active checks.
-  --profile full    every script, plus --probe, --export-dll, --fetchxml,
-                    --forms, --diff-versions, --discovery, --save-records.
-                    Still read-only, but --probe calls Functions and
-                    --discovery enumerates sibling organisations, so this needs
-                    sign-off. Impersonation still requires --impersonation.
+  --profile quick   identity, entities, misconfig, surface -- the cheap pass.
+                    Metadata and one-row probes only; no table is read in full.
+  --profile standard (default)  all eight, and entities reads table contents.
+  --profile full    all eight with every opt-in check: --probe, --export-dll,
+                    --fetchxml, --forms, --diff-versions, --discovery,
+                    --save-records, --column-limit 0. Still read-only, but
+                    --probe calls custom Functions and --discovery enumerates
+                    sibling organisations, so this needs sign-off.
+                    Impersonation always requires --impersonation.
 
 EXAMPLES
   python3 dv_run.py --base-url https://host/Org --cookie-file session.cookie
@@ -110,7 +113,21 @@ def collect_highlights(out_dir):
         out.append(("HIGH", "Credential material found in %d record(s)" % len(flagged),
                     "The complete record is included as evidence for each. The finding is "
                     "not the string, though -- it is what the string opens, and establishing "
-                    "that is manual work. See the Data report."))
+                    "that is manual work. See the Tables report."))
+
+    cred_cols = read_rows(out_dir, "columns_credential_named.csv")
+    if cred_cols:
+        denied_names = {r.get("LogicalName") for r in read_rows(out_dir, "entities.csv")
+                        if r.get("Access") == "DENIED"}
+        on_denied = sorted({c.get("Entity") for c in cred_cols
+                            if c.get("Entity") in denied_names})
+        if on_denied:
+            out.append(("MEDIUM", "Credential-named columns on %d table(s) whose rows are "
+                        "denied" % len(on_denied),
+                        "Column metadata is readable even where the rows are not, so these "
+                        "are known credential stores that a direct read will not reach. The "
+                        "route to their values is sharing, impersonation or relationship "
+                        "traversal. See the Tables and Bypass reports."))
 
     ungated = [r for r in read_rows(out_dir, "actions.csv") if r.get("Verdict") == "UNGATED"]
     if ungated:
@@ -147,16 +164,17 @@ def collect_highlights(out_dir):
 
 # name -> (script, extra args by profile)
 STEPS = [
-    ("identity",  "dv_identity.py",  {"full": []}),
-    ("entities",  "dv_entities.py",  {}),
-    ("columns",   "dv_columns.py",   {"full": ["--limit", "0", "--lookups"]}),
-    ("misconfig", "dv_misconfig.py", {"full": ["--extra-tables"]}),
-    ("functions", "dv_functions.py", {"full": ["--probe", "--export-dll", "--skeletons"]}),
-    ("actions",   "dv_actions.py",   {"full": ["--export-dll", "--flow-definitions"]}),
-    ("dump",      "dv_dump.py",      {"full": ["--save-records"]}),
-    ("bypass",    "dv_bypass.py",    {"full": ["--fetchxml", "--forms"]}),
-    ("sources",   "dv_sources.py",   {}),
-    ("surface",   "dv_surface.py",   {"full": ["--diff-versions", "--discovery"]}),
+    ("identity",  "dv_identity_check.py",  {"full": []}),
+    ("entities",  "dv_entities_check.py",  {"standard": ["--read-data"],
+                                            "full": ["--read-data", "--column-limit", "0",
+                                                     "--lookups", "--save-records"]}),
+    ("misconfig", "dv_misconfig_check.py", {"full": ["--extra-tables"]}),
+    ("functions", "dv_functions_check.py", {"full": ["--probe", "--export-dll",
+                                                     "--skeletons"]}),
+    ("actions",   "dv_actions_check.py",   {"full": ["--export-dll", "--flow-definitions"]}),
+    ("bypass",    "dv_bypass_check.py",    {"full": ["--fetchxml", "--forms"]}),
+    ("sources",   "dv_sources_check.py",   {}),
+    ("surface",   "dv_surface_check.py",   {"full": ["--diff-versions", "--discovery"]}),
 ]
 
 PROFILES = {
@@ -238,8 +256,8 @@ def main():
     plan = []
     for name in [n for n, _, _ in STEPS if n in selected]:
         script, extras = by_name[name]
-        extra = extras.get(args.profile, []) if args.profile == "full" else []
-        plan.append((name, build_args(args, name, (script, extra))))
+        # Per-profile extra arguments; a profile with no entry gets the plain run.
+        plan.append((name, build_args(args, name, (script, extras.get(args.profile, [])))))
 
     print("=" * 78)
     print("Dataverse assessment -- %s profile, %d step(s)  [READ-ONLY]"

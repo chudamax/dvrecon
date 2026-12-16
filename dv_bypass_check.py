@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-dv_bypass.py -- access control bypass testing                        READ-ONLY
+dv_bypass_check.py -- access control bypass testing                        READ-ONLY
 
 Phase 6 of the methodology. A DENIED DIRECT READ IS NOT PROOF THAT DATA IS
 UNREACHABLE. Dataverse enforces authorisation along several code paths, and
@@ -52,8 +52,8 @@ OUTPUT (in --out-dir)
                            returns them anyway
 
 EXAMPLES
-  python3 dv_bypass.py --base-url https://host/Org --cookie-file session.cookie
-  python3 dv_bypass.py --base-url https://host/Org --cookie-file s.cookie \\
+  python3 dv_bypass_check.py --base-url https://host/Org --cookie-file session.cookie
+  python3 dv_bypass_check.py --base-url https://host/Org --cookie-file s.cookie \\
       --forms --fetchxml --limit 25
 """
 
@@ -66,7 +66,7 @@ from dvcommon import (add_common_args, setup, finish, write_csv, write_json, sta
                       walk_for_secrets, record_id_of, load_json_if_exists, cell, quote,
                       access_state, error_message, get_with_select, CONFIDENCE_ORDER,
                       emit_report, report_page)
-import dv_entities
+import dv_entities_check
 
 SCRIPT = "bypass"
 
@@ -74,10 +74,10 @@ SCRIPT = "bypass"
 def load_inventory(ctx, args):
     inv = load_json_if_exists(ctx.path("entities.json"))
     if inv is None:
-        print("[*] No entities.json -- building the inventory now (this is what dv_entities.py "
-              "writes).")
-        inv = dv_entities.build_inventory(ctx, threads=4, verbose=False)
-        dv_entities.write_outputs(ctx, inv)
+        print("[*] No entities.json -- building the inventory now (this is what "
+              "dv_entities_check.py writes).")
+        inv = dv_entities_check.build_inventory(ctx, threads=4, verbose=False)
+        dv_entities_check.write_inventory(ctx, inv)
     return inv
 
 
@@ -290,7 +290,7 @@ def test_field_security(ctx, secured_columns, readable_sets, limit):
     """
     print("\n[4/4] Field-level security: projection versus filter")
     if not secured_columns:
-        print("    No field-secured columns are known. Run dv_columns.py first "
+        print("    No field-secured columns are known. Run dv_entities_check.py first "
               "(it writes columns_secured.csv), or there are none.")
         return []
 
@@ -666,8 +666,8 @@ def main():
                        "say which fields the interface believes are protected.")
         if args.skip_fls or not fls_rows:
             rep.limits("The field-security filter oracle was not tested, or no field-secured "
-                       "columns were known. Run dv_columns.py first so it can read "
-                       "columns_secured.csv.")
+                       "columns were known. Run dv_entities_check.py first so it can "
+                       "read columns_secured.csv.")
         if args.skip_counts:
             rep.limits("Count inference was skipped (--skip-counts).")
         if len(denied) > args.limit:

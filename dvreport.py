@@ -465,12 +465,10 @@ PAGES = [
     ("identity",  "report_identity.html",  "Identity",
      "Who the tested identity is, every role that applies to it, the privileges "
      "those grant, the user directory, and whether impersonation is possible.", "Phase 2"),
-    ("entities",  "report_entities.html",  "Entities",
-     "Every table in the environment and whether this identity can read it, with "
-     "the privilege that would open each denied one.", "Phase 1"),
-    ("columns",   "report_columns.html",   "Columns",
-     "Credential-bearing column names, downloadable File/Image columns and "
-     "field-secured columns -- readable even where the rows are not.", "Phase 1"),
+    ("entities",  "report_entities.html",  "Tables",
+     "Every table and whether this identity can read it, the privilege that would "
+     "open each denied one, which columns look like credential storage, and what "
+     "the readable rows actually hold.", "Phases 1 & 5"),
     ("misconfig", "report_misconfig.html", "Misconfiguration",
      "The low-hanging fruit: platform tables a business user should never be able "
      "to read, portal permissions, plug-in configuration and environment variables.",
@@ -481,9 +479,6 @@ PAGES = [
     ("actions",   "report_actions.html",   "Actions",
      "Custom Actions, which change state and are never invoked. Reachability is "
      "derived from the privilege model alone.", "Phases 2 & 4"),
-    ("dump",      "report_dump.html",      "Data",
-     "Every accessible table read in full, and the complete record for anything "
-     "that looks like a credential.", "Phase 5"),
     ("bypass",    "report_bypass.html",    "Bypass",
      "What a denied read did not actually protect: relationship traversal, "
      "FetchXML, count inference and the field-security filter oracle.", "Phase 6"),

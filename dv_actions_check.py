@@ -1,9 +1,9 @@
 #!/usr/bin/env python3
 """
-dv_actions.py -- custom OData Actions, reachability and source       READ-ONLY
+dv_actions_check.py -- custom OData Actions                          READ-ONLY
 
-Step 4 of the split toolkit. The same inventory as dv_functions.py, for the
-operations that change state.
+Phases 2 and 4 of the methodology: the same inventory as dv_functions_check.py,
+for the operations that change state.
 
 ACTIONS ARE NEVER INVOKED BY THIS SCRIPT
   An Action is invoked with POST and modifies data. There is no safe probe: a
@@ -48,10 +48,10 @@ OUTPUT (in --out-dir)
                                     the full definition including HTTP headers
 
 EXAMPLES
-  python3 dv_actions.py --base-url https://host/Org --cookie-file session.cookie
-  python3 dv_actions.py --base-url https://host/Org --cookie-file s.cookie \\
+  python3 dv_actions_check.py --base-url https://host/Org --cookie-file session.cookie
+  python3 dv_actions_check.py --base-url https://host/Org --cookie-file s.cookie \\
       --export-dll --flow-definitions
-  python3 dv_actions.py --base-url https://host/Org --token "$TOKEN" --all-operations
+  python3 dv_actions_check.py --base-url https://host/Org --token "$TOKEN" --all-operations
 """
 
 import argparse

@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-dv_identity.py -- who am I, what can I do, and can I become someone else  READ-ONLY
+dv_identity_check.py -- who am I, what can I do, and can I become someone else  READ-ONLY
 
 Phase 2 of the methodology. Every other script interprets its results against
 this baseline, so run it first and get it right: an assessment performed with
@@ -60,10 +60,10 @@ OUTPUT (in --out-dir)
   impersonation_results.csv      per candidate: which header, what came back
 
 EXAMPLES
-  python3 dv_identity.py --base-url https://host/Org --cookie-file session.cookie
-  python3 dv_identity.py --base-url https://host/Org --cookie-file s.cookie \\
+  python3 dv_identity_check.py --base-url https://host/Org --cookie-file session.cookie
+  python3 dv_identity_check.py --base-url https://host/Org --cookie-file s.cookie \\
       --test-impersonation --impersonation-attempts 5
-  python3 dv_identity.py --base-url https://host/Org --token "$TOKEN" --skip-users
+  python3 dv_identity_check.py --base-url https://host/Org --token "$TOKEN" --skip-users
 """
 
 import argparse
@@ -328,8 +328,8 @@ def main():
         print("      The configuration worth paying for is the LOWEST-PRIVILEGE real user role,")
         print("      plus unauthenticated, then diffing the two.")
 
-    print("\n  Next: dv_entities.py and dv_misconfig.py interpret their results against this")
-    print("  privilege set, so keep the same --out-dir.")
+    print("\n  Next: dv_entities_check.py and dv_misconfig_check.py interpret their results")
+    print("  against this privilege set, so keep the same --out-dir.")
 
     @report_page("Identity and authorisation baseline", SCRIPT,
                  "Who this identity is, what it can do, and whether it can become "

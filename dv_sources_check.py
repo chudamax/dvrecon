@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
 """
-dv_sources.py -- recover custom source code to the file system       READ-ONLY
+dv_sources_check.py -- recover custom source code to the file system       READ-ONLY
 
 Phase 4 of the methodology: most custom logic in Dataverse is retrievable AS
 SOURCE if you can read the right table. This script retrieves it, decodes it and
@@ -13,7 +13,7 @@ WHAT IT RECOVERS, ranked by value
                                yields near-original source: validation rules,
                                integration endpoints and any credential
                                compiled in. Written as .dll for ILSpy/dnSpy.
-                               (dv_functions.py and dv_actions.py export the
+                               (dv_functions_check.py and dv_actions_check.py export the
                                assemblies behind a specific operation; this
                                exports every assembly in the environment.)
 
@@ -50,8 +50,8 @@ OUTPUT (in --out-dir)
   sources_secrets.csv            what was found inside, with the snippet
 
 EXAMPLES
-  python3 dv_sources.py --base-url https://host/Org --cookie-file session.cookie
-  python3 dv_sources.py --base-url https://host/Org --cookie-file s.cookie \\
+  python3 dv_sources_check.py --base-url https://host/Org --cookie-file session.cookie
+  python3 dv_sources_check.py --base-url https://host/Org --cookie-file s.cookie \\
       --only webresources,reports --limit 500
 """
 
