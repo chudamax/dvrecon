@@ -419,6 +419,25 @@ class Http:
                                      timeout=timeout)
             except requests.RequestException as e:
                 elapsed = time.time() - started
+                if attempt < self.max_retries:
+                    # A connection-level failure (reset, timeout, "max retries exceeded"
+                    # inside urllib3 itself) is not the same thing as a 429 -- there is no
+                    # Retry-After to honour -- but it is just as often transient against a
+                    # slow or rate-limiting on-prem host, and giving up on the first blip
+                    # wastes everything a long-running script had already done. Same
+                    # backoff shape as the 429 path below.
+                    wait = min(2.0 * (attempt + 1), 60.0)
+                    if self.verbose:
+                        print("        connection error (%s), retrying in %.0fs ..."
+                              % (str(e)[:120], wait))
+                    self._record({"url": url, "status": None,
+                                     "error": "connection error, retrying after %.0fs: %s"
+                                     % (wait, e),
+                                     "ts": datetime.now(timezone.utc).isoformat(),
+                                     "elapsed": round(elapsed, 3)})
+                    time.sleep(wait)
+                    attempt += 1
+                    continue
                 self._record({"url": url, "status": None, "error": str(e),
                                  "ts": datetime.now(timezone.utc).isoformat(),
                                  "elapsed": round(elapsed, 3)})
