@@ -97,22 +97,35 @@ def fetch_related(ctx, entity_set, entity_id, relationship, fields, label):
 
 def fetch_role_privileges(ctx, roleid):
     """
-    roles(<id>)/Microsoft.Dynamics.CRM.RetrieveRolePrivilegesRole() -- the same bound
-    function family this toolkit already uses successfully for a USER's privileges
-    (RetrieveUserPrivileges, in dvcommon.resolve_privileges), applied to a role instead.
-    Querying the roleprivileges table directly turned out not to be reliable across
-    versions (not a top-level collection in every org; the relationship navigation
-    property's target/field names aren't consistent either) -- this bound function is
-    the stable, documented way to get a role's privilege set, with the same response
-    shape: {"RolePrivileges": [{"PrivilegeId", "PrivilegeName", "Depth"}, ...]}.
-    Returns (rows or None, note).
+    Tries roles(<id>)/Microsoft.Dynamics.CRM.RetrieveRolePrivilegesRole() first -- the
+    same bound-function family this toolkit already uses successfully for a USER's
+    privileges (RetrieveUserPrivileges, in dvcommon.resolve_privileges), applied to a
+    role instead. Confirmed live that this function does not exist on every API
+    version (one on-premises org: consistent 404 "Resource not found for the segment"
+    for every role), so on any failure this falls back to the roleprivileges table --
+    the same source dvcommon.resolve_privileges itself falls back to for a user. That
+    table only works FILTERED: an unfiltered read of this computed/virtual entity also
+    404s (confirmed live, in this script's own first attempt). privilegedepthmask uses
+    the same integer values (1/2/4/8) as the bound function's Depth, so no conversion
+    is needed between the two sources.
+    Returns (rows shaped like {"PrivilegeId", "Depth"} or None, note).
     """
     res = ctx.http.get(api(ctx.base_url,
                           "roles(%s)/Microsoft.Dynamics.CRM.RetrieveRolePrivilegesRole()"
                           % roleid), timeout=60)
-    if res["status"] != 200 or not isinstance(res["body"], dict):
-        return None, _err(res, "RetrieveRolePrivilegesRole for role %s" % roleid)
-    return res["body"].get("RolePrivileges", []) or [], ""
+    if res["status"] == 200 and isinstance(res["body"], dict):
+        return res["body"].get("RolePrivileges", []) or [], ""
+
+    fres, _ = get_with_select(ctx.http, ctx.base_url, "roleprivileges",
+                              ["_privilegeid_value", "privilegedepthmask"],
+                              query="$filter=_roleid_value eq %s" % roleid,
+                              max_pages=10, timeout=60)
+    if fres["status"] != 200:
+        return None, _err(fres, "roleprivileges for role %s (RetrieveRolePrivilegesRole "
+                          "also failed: %s)" % (roleid, status_word(res)))
+    rows = [{"PrivilegeId": r.get("_privilegeid_value"), "Depth": r.get("privilegedepthmask")}
+           for r in fres.get("rows", [])]
+    return rows, ""
 
 
 def build_access_map(ctx, entity, rights, dedup_roles=True):
