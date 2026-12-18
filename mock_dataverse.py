@@ -226,7 +226,9 @@ ROUTES = {
         {"uniquename": "contosoltd", "customizationprefix": "contoso"}]),
     "workflows": lambda q: collection([
         {"uniquename": "contoso_ApproveMandate", "name": "Approve Mandate", "category": 3,
-         "statecode": 1, "type": 1, "workflowid": "wf-1", "primaryentity": "contoso_paymentmandate"},
+         "statecode": 1, "type": 1, "workflowid": "wf-1",
+         "primaryentity": "contoso_paymentmandate",
+         "xaml": "<Workflow><Step Activity=\"Contoso.Crm.Plugins.DossierExpiryCheck\" /></Workflow>"},
         {"uniquename": "contoso_NightlySync", "name": "Nightly Sync to Gateway", "category": 5,
          "statecode": 1, "type": 1, "workflowid": "wf-2",
          "primaryentity": "contoso_paymentmandate"}]),
@@ -243,31 +245,58 @@ ROUTES = {
         {"uniquename": "contoso_ResetCustomerPortalPassword", "name": "Reset Portal Password",
          "isfunction": False, "executeprivilegename": None, "bindingtype": 0,
          "boundentitylogicalname": None, "isprivate": False,
-         "customapiid": "capi-1"},
+         "customapiid": "capi-1", "_plugintypeid_value": "pt-1"},
         {"uniquename": "contoso_GetIntegrationSettings", "name": "Get Integration Settings",
          "isfunction": True, "executeprivilegename": "prvReadcontoso_integrationconfig",
          "bindingtype": 0, "boundentitylogicalname": None, "isprivate": False,
-         "customapiid": "capi-2"},
+         "customapiid": "capi-2", "_plugintypeid_value": "pt-1"},
         {"uniquename": "contoso_LookupDossier", "name": "Lookup Dossier",
          "isfunction": True, "executeprivilegename": "prvContosoLookupDossier",
          "bindingtype": 0, "boundentitylogicalname": None, "isprivate": False,
-         "customapiid": "capi-3"}]),
+         "customapiid": "capi-3"}]),  # deliberately no _plugintypeid_value: tests the
+                                      # "Custom API declares no implementing type" path
 
     # --- plug-in registration chain: operation -> C# -> assembly ---
     "sdkmessages": lambda q: collection([
         {"name": "contoso_GetIntegrationSettings", "sdkmessageid": "msg-1"},
-        {"name": "contoso_ResetCustomerPortalPassword", "sdkmessageid": "msg-2"}]),
+        {"name": "contoso_ResetCustomerPortalPassword", "sdkmessageid": "msg-2"},
+        {"name": "Update", "sdkmessageid": "msg-3"}]),
+    # sdkmessagefilters is in DENIED below (an existing misconfig-exposure test), so it is
+    # never actually served; dv_assemblies_map.py's "entity name unresolved" fallback is
+    # exercised by that denial rather than by rows here.
     "sdkmessageprocessingsteps": lambda q: collection([
-        {"name": "contoso_GetIntegrationSettings step", "stage": 30, "mode": 0, "rank": 1,
+        {"sdkmessageprocessingstepid": "step-1",
+         "name": "contoso_GetIntegrationSettings step", "stage": 30, "mode": 0, "rank": 1,
          "statecode": 0, "configuration": "{\"gatewayKey\":\"a7F2kQ9xLm4ZpR8vTnB3cYd6WgJ5hS1e\"}",
-         "_sdkmessageid_value": "msg-1", "_plugintypeid_value": "pt-1"},
-        {"name": "contoso_ResetCustomerPortalPassword step", "stage": 30, "mode": 0, "rank": 1,
+         "_sdkmessageid_value": "msg-1", "_sdkmessagefilterid_value": "filt-1",
+         "_plugintypeid_value": "pt-1", "impersonatinguserid": None},
+        {"sdkmessageprocessingstepid": "step-2",
+         "name": "contoso_ResetCustomerPortalPassword step", "stage": 30, "mode": 0, "rank": 1,
          "statecode": 0, "configuration": "", "_sdkmessageid_value": "msg-2",
-         "_plugintypeid_value": "pt-1"}]),
+         "_sdkmessagefilterid_value": "filt-2", "_plugintypeid_value": "pt-1",
+         "impersonatinguserid": VICTIM},
+        # a plain CRUD trigger on the mandate table, unrelated to either Custom API
+        {"sdkmessageprocessingstepid": "step-3", "name": "Mandate validation on Update",
+         "stage": 20, "mode": 0, "rank": 1, "statecode": 0, "configuration": "",
+         "_sdkmessageid_value": "msg-3", "_sdkmessagefilterid_value": "filt-3",
+         "_plugintypeid_value": "pt-1", "impersonatinguserid": None}]),
+    "sdkmessageprocessingstepimages": lambda q: collection([
+        {"sdkmessageprocessingstepimageid": "img-1", "imagetype": 0,
+         "entityalias": "PreMandate", "_sdkmessageprocessingstepid_value": "step-3"},
+        {"sdkmessageprocessingstepimageid": "img-2", "imagetype": 1,
+         "entityalias": "PostMandate", "_sdkmessageprocessingstepid_value": "step-3"}]),
     "plugintypes": lambda q: collection([
         {"plugintypeid": "pt-1", "typename": "Contoso.Crm.Plugins.MandateSync",
          "friendlyname": "Mandate Sync", "assemblyname": "Contoso.Crm.Plugins",
-         "version": "1.4.0.0", "_pluginassemblyid_value": "pa-1"}]),
+         "version": "1.4.0.0", "_pluginassemblyid_value": "pa-1", "isworkflowactivity": False},
+        # a classic-workflow activity, same assembly, referenced from wf-1's xaml below
+        {"plugintypeid": "pt-2", "typename": "Contoso.Crm.Plugins.DossierExpiryCheck",
+         "friendlyname": "Dossier Expiry Check", "assemblyname": "Contoso.Crm.Plugins",
+         "version": "1.4.0.0", "_pluginassemblyid_value": "pa-1", "isworkflowactivity": True},
+        # registered against nothing this script enumerates: dead code or missed step type
+        {"plugintypeid": "pt-3", "typename": "Contoso.Crm.Legacy.UnusedHandler",
+         "friendlyname": "Unused Handler", "assemblyname": "Contoso.Crm.Legacy",
+         "version": "0.9.0", "_pluginassemblyid_value": "pa-2", "isworkflowactivity": False}]),
 
     # --- deliberately exposed sensitive tables ---
     "secureconfigurations": lambda q: collection([
@@ -341,7 +370,12 @@ ROUTES = {
          "description": "Integration plug-ins"})),
     "pluginassemblies": lambda q: collection([
         {"pluginassemblyid": "pa-1", "name": "Contoso.Crm.Plugins", "version": "1.4.0.0",
-         "isolationmode": 2, "publickeytoken": "a1b2c3d4e5f60718"}]),
+         "isolationmode": 2, "publickeytoken": "a1b2c3d4e5f60718", "sourcetype": 0},
+        {"pluginassemblyid": "pa-2", "name": "Contoso.Crm.Legacy", "version": "0.9.0",
+         "isolationmode": 1, "publickeytoken": "", "sourcetype": 0}]),
+    "pluginassemblies(pa-2)": lambda q: (200, {"pluginassemblyid": "pa-2",
+        "name": "Contoso.Crm.Legacy", "version": "0.9.0", "isolationmode": 1,
+        "publickeytoken": "", "sourcetype": 0}),
 
     # --- custom table data ---
     "contoso_globalconfigurations": lambda q: collection([
