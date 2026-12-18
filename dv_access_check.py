@@ -49,7 +49,7 @@ EXAMPLES
 import argparse
 
 from dvcommon import (add_common_args, setup, finish, write_csv, write_json, status_word,
-                      api, get_with_select, odata_or, emit_report, report_page)
+                      error_message, api, get_with_select, odata_or, emit_report, report_page)
 
 SCRIPT = "access"
 
@@ -62,11 +62,19 @@ ROLE_COLUMNS = ["Role", "RoleId", "BusinessUnit", "Rights", "MaxDepth", "DirectU
 USER_COLUMNS = ["FullName", "DomainName", "UserId", "Role", "Right", "Depth", "Via"]
 
 
+def _err(res, label):
+    """status word plus the server's own error text (Dataverse's 400 messages name the
+    exact bad property/relationship, so surfacing this is what lets a failure be fixed
+    on the next attempt instead of guessed at again)."""
+    msg = error_message(res)
+    return "%s: %s%s" % (label, status_word(res), " -- %s" % msg[:200] if msg else "")
+
+
 def fetch_all(ctx, table, fields, query="", label=None):
     res, _ = get_with_select(ctx.http, ctx.base_url, table, fields, query=query, max_pages=20,
                              timeout=90)
     if res["status"] != 200:
-        return None, "%s: %s" % (label or table, status_word(res))
+        return None, _err(res, label or table)
     return res.get("rows", []), ""
 
 
@@ -77,8 +85,46 @@ def fetch_related(ctx, entity_set, entity_id, relationship, fields, label):
                                                        ",".join(fields)))
     res = ctx.http.get_all(url, max_pages=10, timeout=60)
     if res["status"] != 200:
-        return None, "%s: %s" % (label, status_word(res))
+        return None, _err(res, label)
     return res.get("rows", []), ""
+
+
+def fetch_role_grants_via_expand(ctx, priv_ids):
+    """
+    Fallback when the top-level roleprivileges collection isn't directly queryable:
+    read it through roles(...)?$expand=roleprivileges_association(...) instead -- one
+    request for every role in the organisation, each with its roleprivileges_association
+    already filtered down to just the privileges we care about. This is also just
+    more efficient than the top-level collection when it IS queryable, since Dataverse
+    orgs typically have far fewer roles than roleprivileges rows.
+
+    The field that carries the privilege reference inside roleprivileges is not
+    guaranteed to be a lookup (hence "_privilegeid_value") rather than a plain GUID
+    column ("privilegeid") across versions -- tried in that order, first success wins.
+    Returns (role_rows, grants_by_roleid, note). grants_by_roleid maps roleid to a list
+    of (privilegeid, depthmask).
+    """
+    priv_filter = odata_or("FIELD", priv_ids, quoted=False)
+    last_err = ""
+    for field in ("privilegeid", "_privilegeid_value"):
+        filt = priv_filter.replace("FIELD", field)
+        url = api(ctx.base_url,
+                 "roles?$select=roleid,name,_businessunitid_value"
+                 "&$expand=roleprivileges_association("
+                 "$select=%s,privilegedepthmask;$filter=%s)" % (field, filt))
+        res = ctx.http.get_all(url, max_pages=20, timeout=90)
+        if res["status"] == 200:
+            role_rows = res.get("rows", [])
+            grants = {}
+            for r in role_rows:
+                rid = r.get("roleid")
+                for g in (r.get("roleprivileges_association") or []):
+                    pid = g.get(field)
+                    if rid and pid:
+                        grants.setdefault(rid, []).append((pid, g.get("privilegedepthmask")))
+            return role_rows, grants, ""
+        last_err = _err(res, "roles?$expand=roleprivileges_association (field '%s')" % field)
+    return None, {}, last_err
 
 
 def build_access_map(ctx, entity, rights):
@@ -103,57 +149,53 @@ def build_access_map(ctx, entity, rights):
           ", ".join(sorted(p["name"] for p in matched_privs))))
     priv_name_by_id = {p["privilegeid"]: p["name"] for p in matched_privs}
 
+    role_rows_raw = None
     rp_rows, err = fetch_all(ctx, "roleprivileges",
                              ["_roleid_value", "_privilegeid_value", "privilegedepthmask"],
                              query="$filter=%s" % odata_or("_privilegeid_value",
                                                            list(priv_name_by_id), quoted=False))
-    if rp_rows is None and "404" in err:
-        # roleprivileges is not a directly-queryable top-level collection in every
-        # Dataverse version -- Microsoft's own documented pattern reads it through the
-        # relationship instead. There are at most a handful of matched privileges, so
-        # querying from that side (one call each) is cheap and avoids paging every role
-        # in the organisation just to find the ones that matter.
-        print("    roleprivileges collection not directly queryable (%s) -- falling back "
-              "to privileges(<id>)/roleprivileges_association" % err)
-        rp_rows = []
-        fallback_failed = False
-        for pid, pname in priv_name_by_id.items():
-            rows, perr = fetch_related(ctx, "privileges", pid, "roleprivileges_association",
-                                       ["_roleid_value", "privilegedepthmask"],
-                                       "roleprivileges_association for '%s'" % pname)
-            if rows is None:
-                notes.append(perr)
-                fallback_failed = True
-                continue
-            for r in rows:
-                r["_privilegeid_value"] = pid
-            rp_rows.extend(rows)
-        if fallback_failed and not rp_rows:
-            return [], [], notes
-    elif rp_rows is None:
-        notes.append(err)
-        return [], [], notes
-    print("    %d roleprivilege(s) grant one of these" % len(rp_rows))
-
-    # roleid -> {privilege name: depth mask}
     role_grants = {}
-    for rp in rp_rows:
-        rid = rp.get("_roleid_value")
-        pid = rp.get("_privilegeid_value")
-        if not rid or pid not in priv_name_by_id:
-            continue
-        role_grants.setdefault(rid, {})[priv_name_by_id[pid]] = rp.get("privilegedepthmask")
+    if rp_rows is None:
+        # roleprivileges is not a directly-queryable top-level collection in every
+        # Dataverse version (and the FK field it stores the privilege under isn't
+        # guaranteed to be a true lookup either). Read it through roles(...)?$expand=...
+        # instead -- also the more efficient path in general, since an org typically has
+        # far fewer roles than roleprivileges rows.
+        print("    roleprivileges collection not directly queryable (%s) -- falling back "
+              "to roles?$expand=roleprivileges_association" % err)
+        role_rows_raw, expand_grants, ferr = fetch_role_grants_via_expand(
+            ctx, list(priv_name_by_id))
+        if role_rows_raw is None:
+            notes.append(err)
+            notes.append(ferr)
+            return [], [], notes
+        for rid, pairs in expand_grants.items():
+            for pid, depth in pairs:
+                role_grants.setdefault(rid, {})[priv_name_by_id.get(pid, pid)] = depth
+    else:
+        print("    %d roleprivilege(s) grant one of these" % len(rp_rows))
+        for rp in rp_rows:
+            rid = rp.get("_roleid_value")
+            pid = rp.get("_privilegeid_value")
+            if not rid or pid not in priv_name_by_id:
+                continue
+            role_grants.setdefault(rid, {})[priv_name_by_id[pid]] = rp.get("privilegedepthmask")
+
     if not role_grants:
         notes.append("Matched privileges exist, but no role currently grants any of them.")
         return [], [], notes
 
     role_ids = list(role_grants)
-    role_rows_raw, err = fetch_all(ctx, "roles", ["roleid", "name", "_businessunitid_value"],
-                                   query="$filter=%s" % odata_or("roleid", role_ids,
-                                                                 quoted=False))
     if role_rows_raw is None:
-        notes.append(err + " -- role names/business units unavailable; roleid shown instead")
-        role_rows_raw = [{"roleid": rid} for rid in role_ids]
+        # Top-level roleprivileges worked, so we only have role ids so far, not names --
+        # one more fetch to resolve them. (If the $expand fallback ran instead, it
+        # already returned full role rows for every role in the org; no extra fetch.)
+        role_rows_raw, err = fetch_all(ctx, "roles", ["roleid", "name", "_businessunitid_value"],
+                                       query="$filter=%s" % odata_or("roleid", role_ids,
+                                                                     quoted=False))
+        if role_rows_raw is None:
+            notes.append(err + " -- role names/business units unavailable; roleid shown instead")
+            role_rows_raw = [{"roleid": rid} for rid in role_ids]
     role_by_id = {r["roleid"]: r for r in role_rows_raw if r.get("roleid")}
 
     role_out, user_out = [], []
