@@ -286,8 +286,39 @@ ROUTES = {
          "displayname": "Integration bridge", "webresourcetype": 3,
          "content": b64(WEBRESOURCE_JS)}]),
     "reports": lambda q: collection([
+        # custom, organisation-wide, owned by someone else, but writable by the account
         {"reportid": "rp-1", "name": "Mandate Reconciliation", "filename": "mandates.rdl",
-         "bodybinary": b64(REPORT_RDL), "bodytext": None}]),
+         "bodybinary": b64(REPORT_RDL), "bodytext": None, "reporttypecode": 1,
+         "ismanaged": False, "iscustomreport": True, "ispersonal": False,
+         "isscheduledreport": False, "_ownerid_value": VICTIM,
+         "createdon": "2025-03-02T09:00:00Z", "modifiedon": "2026-01-14T11:30:00Z"},
+        # stock, managed, read-only
+        {"reportid": "rp-2", "name": "Account Summary", "filename": "AccountSummary.rdl",
+         "bodybinary": b64(REPORT_RDL), "bodytext": None, "reporttypecode": 1,
+         "ismanaged": True, "iscustomreport": False, "ispersonal": False,
+         "isscheduledreport": False, "_ownerid_value": "org-1",
+         "createdon": "2020-01-01T00:00:00Z", "modifiedon": "2020-01-01T00:00:00Z"},
+        # custom, personal, owned by the account itself
+        {"reportid": "rp-3", "name": "My pipeline scratch", "filename": "scratch.rdl",
+         "bodybinary": b64(REPORT_RDL), "bodytext": None, "reporttypecode": 1,
+         "ismanaged": False, "iscustomreport": True, "ispersonal": True,
+         "isscheduledreport": True, "_ownerid_value": ME,
+         "createdon": "2026-02-01T08:00:00Z", "modifiedon": "2026-02-01T08:00:00Z"},
+        # a link: no RDL body at all, must still be inventoried
+        {"reportid": "rp-4", "name": "Partner dashboard (link)", "filename": None,
+         "bodybinary": None, "bodytext": None, "reporttypecode": 4,
+         "ismanaged": False, "iscustomreport": True, "ispersonal": False,
+         "isscheduledreport": False, "_ownerid_value": VICTIM,
+         "createdon": "2025-06-01T00:00:00Z", "modifiedon": "2025-06-01T00:00:00Z"}]),
+    "reportvisibilities": lambda q: collection([
+        {"_reportid_value": "rp-1", "visibilitycode": 1},
+        {"_reportid_value": "rp-1", "visibilitycode": 2},
+        {"_reportid_value": "rp-2", "visibilitycode": 1}]),
+    "reportcategories": lambda q: collection([
+        {"_reportid_value": "rp-1", "categorycode": 4},
+        {"_reportid_value": "rp-2", "categorycode": 1}]),
+    "reportentities": lambda q: collection([
+        {"_reportid_value": "rp-1", "objecttypecode": "contoso_paymentmandate"}]),
     "annotations": lambda q: collection([
         {"annotationid": "an-1", "filename": "payroll_export_2026.xlsx",
          "mimetype": "application/vnd.ms-excel", "subject": "Q3 payroll",
@@ -413,6 +444,17 @@ class Handler(BaseHTTPRequestHandler):
                      "ReferencingEntityNavigationPropertyName": "contoso_mandate_dossier",
                      "ReferencedEntity": "contoso_paymentmandate"}]})
             return self._send(200, {"value": []})
+
+        m = re.match(r"systemusers\([^)]+\)/Microsoft\.Dynamics\.CRM\.RetrievePrincipalAccess", rest)
+        if m:
+            q = unquote(parsed.query)
+            rights = {"rp-1": "ReadAccess, WriteAccess, ShareAccess",
+                      "rp-2": "ReadAccess",
+                      "rp-3": "ReadAccess, WriteAccess, DeleteAccess, ShareAccess, AssignAccess"}
+            for rid, r in rights.items():
+                if "reports(%s)" % rid in q:
+                    return self._send(200, {"AccessRights": r})
+            return self._send(403, {"error": {"message": "Principal user is missing prvRead privilege"}})
 
         m = re.match(r"systemusers\(([^)]+)\)$", rest)
         if m:

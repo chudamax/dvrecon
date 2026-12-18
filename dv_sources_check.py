@@ -25,7 +25,12 @@ WHAT IT RECOVERS, ranked by value
   Report definitions (RDL)     reports.bodybinary is RDL XML: data source
                                connection strings and the literal SQL the
                                report runs, which also discloses the backing
-                               database schema.
+                               database schema. Alongside the RDL, a report
+                               INVENTORY records what each report is (custom or
+                               stock, personal or organisation-wide, who owns it,
+                               where it is offered) and what the tested identity
+                               can do with it (run, change, delete, share), taken
+                               from RetrievePrincipalAccess.
 
   Flow definitions (JSON)      workflows.clientdata for category-5 cloud
                                flows: connector endpoints and credentials
@@ -45,6 +50,8 @@ OUTPUT (in --out-dir)
   sources/flows/*.json           cloud flow definitions
   sources/canvasapps/*           canvas app definitions
   sources/workflows/*.xaml       classic process definitions
+  reports_inventory.csv/.json    every readable report: origin, owner, visibility
+                                 and the identity's effective rights on it
   sources_index.csv              every artefact: table, name, bytes, SHA-256,
                                  file written, credential observations
   sources_secrets.csv            what was found inside, with the snippet
@@ -60,7 +67,8 @@ import base64
 import os
 
 import dvops
-from dvcommon import (add_common_args, setup, finish, write_csv, status_word, api, cell,
+import dvreports
+from dvcommon import (add_common_args, setup, finish, write_csv, write_json, status_word, api, cell,
                       walk_for_secrets, safe_filename, sha256_hex, get_with_select,
                       CONFIDENCE_ORDER, _decode_content, emit_report, report_page)
 
@@ -171,13 +179,17 @@ def do_webresources(ctx, index, secrets, limit):
 def do_reports(ctx, index, secrets, limit):
     print("\n[*] Report definitions (RDL: connection strings and literal SQL)")
     res, _ = get_with_select(ctx.http, ctx.base_url, "reports",
-                             ["reportid", "name", "filename", "bodybinary", "bodytext"],
+                             dvreports.REPORT_META_FIELDS + ["bodybinary", "bodytext"],
                              query="$top=%d" % (limit or 200), max_pages=3, timeout=180)
     if res["status"] != 200:
         print("    %s" % status_word(res))
+        ctx.report_inventory_note = "reports table: %s" % status_word(res)
         return
     rows = res.get("rows", [])
     print("    %d report(s) readable" % len(rows))
+
+    # Write the RDL first so the inventory can point at the file it produced.
+    files = {}
     for rep in rows:
         blob = rep.get("bodybinary")
         text = _decode_content(blob) if blob else (rep.get("bodytext") or None)
@@ -186,10 +198,30 @@ def do_reports(ctx, index, secrets, limit):
         raw = text.encode("utf-8", "replace")
         name = rep.get("filename") or rep.get("name")
         row, hits = record(index, "reports", name, "reports", raw, text, ctx, "reports", "rdl")
+        files[rep.get("reportid")] = row["File"]
         secrets.extend(hits)
         if row["Observations"]:
             print("    [!] %-48s %d observation(s) (%s)"
                   % (str(name)[:48], row["Observations"], row["TopConfidence"]))
+
+    check_access = not getattr(ctx.args, "no_report_access", False)
+    identity = dvreports.get_identity(ctx) if check_access else None
+    print("    Building the report inventory%s ..."
+          % (" (one RetrievePrincipalAccess call per report)" if check_access else ""))
+    inventory, notes = dvreports.build_inventory(ctx, rows, check_access, identity)
+    for inv in inventory:
+        inv["RdlRecovered"] = "yes" if files.get(inv["ReportId"]) else "no"
+        inv["File"] = files.get(inv["ReportId"], "")
+    ctx.report_inventory = inventory
+    ctx.report_inventory_notes = notes
+    ctx.report_privileges = dvreports.privilege_summary(ctx, identity) if check_access \
+        else (None, "access check disabled (--no-report-access)")
+
+    sm = dvreports.summarise(inventory)
+    print("    %d custom, %d standard, %d personal; identity can change %d (%d custom), "
+          "delete %d"
+          % (sm["custom"], sm["standard"], sm["personal"], sm["can_change"],
+             sm["can_change_custom"], sm["can_delete"]))
 
 
 def do_flows(ctx, index, secrets, limit):
@@ -274,6 +306,9 @@ def main():
     s.add_argument("--skip", metavar="K1,K2", help="Skip these kinds")
     s.add_argument("--limit", type=int, default=200, metavar="N",
                    help="Records per kind (default: 200; 0 = no cap)")
+    s.add_argument("--no-report-access", action="store_true",
+                   help="Skip the per-report RetrievePrincipalAccess calls (one GET per "
+                        "report). The inventory is still written, without run/change rights.")
     args = ap.parse_args()
 
     ctx = setup(args, "Dataverse source code recovery")
@@ -295,6 +330,12 @@ def main():
     write_csv(index, ctx.path("sources_index.csv"),
               ["Kind", "Name", "Table", "Bytes", "SHA256", "File", "Observations",
                "TopConfidence", "Note"])
+    inventory = getattr(ctx, "report_inventory", None)
+    if inventory is not None:
+        write_csv(inventory, ctx.path("reports_inventory.csv"), dvreports.INVENTORY_COLUMNS)
+        write_json({"privileges": (getattr(ctx, "report_privileges", (None, ""))[0]),
+                    "notes": getattr(ctx, "report_inventory_notes", []),
+                    "reports": inventory}, ctx.path("reports_inventory.json"))
     if secrets:
         write_csv([{"Source": h["Source"], "Context": h["Context"], "Field": h["Field"],
                     "Confidence": h["Confidence"], "Rule": h["Rule"],
@@ -317,6 +358,23 @@ def main():
             got = [r for r in group if r["File"]]
             print("      %-13s %d retrieved, %d observation(s)"
                   % (kind, len(got), sum(r["Observations"] for r in group)))
+
+    if inventory:
+        sm = dvreports.summarise(inventory)
+        print("\n  Report inventory (reports_inventory.csv):")
+        print("      %d readable: %d custom, %d standard, %d personal"
+              % (sm["total"], sm["custom"], sm["standard"], sm["personal"]))
+        if sm["undetermined"] == sm["total"]:
+            print("      run/change rights NOT determined (see the notes in the inventory)")
+        else:
+            print("      this identity can change %d (%d custom, %d organisation-wide and "
+                  "not its own) and delete %d"
+                  % (sm["can_change"], sm["can_change_custom"], sm["can_change_org"],
+                     sm["can_delete"]))
+        for r in inventory:
+            if r["CanChange"] == "yes" and r["Origin"].startswith("Custom"):
+                print("      [change] %-44s %s, owner: %s"
+                      % (r["Name"][:44], r["Scope"], r["Owner"] or "?"))
 
     hot = [r for r in index if r["Observations"]]
     if hot:
@@ -376,6 +434,9 @@ def main():
                     "internal hostnames put there on the assumption that only authenticated "
                     "users would ever load the file.")
 
+        privs, pnote = getattr(ctx, "report_privileges", (None, ""))
+        dvreports.add_to_page(rep, inventory, privs, pnote)
+
         rep.section("Recovered artefacts",
                     rep.table(index, ["Kind", "Name", "Table", "Bytes", "SHA256", "File",
                                       "Observations", "TopConfidence", "Note"],
@@ -412,6 +473,10 @@ def main():
                                       "that call."),
                         count="manual review", open_by_default=False)
 
+        for note in getattr(ctx, "report_inventory_notes", []):
+            rep.limits(note)
+        if getattr(ctx, "report_inventory_note", None):
+            rep.limits("No report inventory: %s." % ctx.report_inventory_note)
         missing_kinds = [k for k in KINDS if k not in kinds]
         if missing_kinds:
             rep.limits("These kinds were not retrieved: %s." % ", ".join(missing_kinds))

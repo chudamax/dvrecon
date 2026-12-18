@@ -485,6 +485,9 @@ PAGES = [
     ("sources",   "report_sources.html",   "Sources",
      "The client's own source code recovered to disk: assemblies, client-side "
      "script, report definitions and flow definitions.", "Phase 4"),
+    ("reports",   "report_reports.html",   "Reports",
+     "Every readable report: custom or stock, owner, where it is offered, and what "
+     "this identity can run, change or delete.", "Phase 4"),
     ("surface",   "report_surface.html",   "Surface",
      "Legacy endpoints, sibling organisations and the anonymous baseline.",
      "Phase 7"),
