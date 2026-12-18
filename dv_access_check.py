@@ -19,9 +19,14 @@ HOW IT RESOLVES "WHO"
                            prvReadadssf_GlobalConfiguration), so this matches
                            by prefix + suffix rather than building one exact
                            name.
-  2. roleprivileges     -- every ROLE granting any of those privileges, and at
-                           what depth (Basic/Local/Deep/Global -- Global means
-                           org-wide, not "their own records").
+  2. roles(<id>)/Microsoft.Dynamics.CRM.RetrieveRolePrivilegesRole()
+                        -- every role in the organisation, checked for a matching
+                           privilege at what depth (Basic/Local/Deep/Global --
+                           Global means org-wide, not "their own records"). The
+                           same bound-function family this toolkit already uses
+                           for a user's own privileges (RetrieveUserPrivileges),
+                           applied per role -- querying the roleprivileges table
+                           directly is not reliable across Dataverse versions.
   3. For each role:
        systemuserroles_association  -- users holding it DIRECTLY
        teamroles_association        -- teams holding it
@@ -49,7 +54,7 @@ EXAMPLES
 import argparse
 
 from dvcommon import (add_common_args, setup, finish, write_csv, write_json, status_word,
-                      error_message, api, get_with_select, odata_or, emit_report, report_page)
+                      error_message, api, get_with_select, emit_report, report_page)
 
 SCRIPT = "access"
 
@@ -89,42 +94,24 @@ def fetch_related(ctx, entity_set, entity_id, relationship, fields, label):
     return res.get("rows", []), ""
 
 
-def fetch_role_grants_via_expand(ctx, priv_ids):
+def fetch_role_privileges(ctx, roleid):
     """
-    Fallback when the top-level roleprivileges collection isn't directly queryable:
-    read it through roles(...)?$expand=roleprivileges_association(...) instead -- one
-    request for every role in the organisation, each with its roleprivileges_association
-    already filtered down to just the privileges we care about. This is also just
-    more efficient than the top-level collection when it IS queryable, since Dataverse
-    orgs typically have far fewer roles than roleprivileges rows.
-
-    The field that carries the privilege reference inside roleprivileges is not
-    guaranteed to be a lookup (hence "_privilegeid_value") rather than a plain GUID
-    column ("privilegeid") across versions -- tried in that order, first success wins.
-    Returns (role_rows, grants_by_roleid, note). grants_by_roleid maps roleid to a list
-    of (privilegeid, depthmask).
+    roles(<id>)/Microsoft.Dynamics.CRM.RetrieveRolePrivilegesRole() -- the same bound
+    function family this toolkit already uses successfully for a USER's privileges
+    (RetrieveUserPrivileges, in dvcommon.resolve_privileges), applied to a role instead.
+    Querying the roleprivileges table directly turned out not to be reliable across
+    versions (not a top-level collection in every org; the relationship navigation
+    property's target/field names aren't consistent either) -- this bound function is
+    the stable, documented way to get a role's privilege set, with the same response
+    shape: {"RolePrivileges": [{"PrivilegeId", "PrivilegeName", "Depth"}, ...]}.
+    Returns (rows or None, note).
     """
-    priv_filter = odata_or("FIELD", priv_ids, quoted=False)
-    last_err = ""
-    for field in ("privilegeid", "_privilegeid_value"):
-        filt = priv_filter.replace("FIELD", field)
-        url = api(ctx.base_url,
-                 "roles?$select=roleid,name,_businessunitid_value"
-                 "&$expand=roleprivileges_association("
-                 "$select=%s,privilegedepthmask;$filter=%s)" % (field, filt))
-        res = ctx.http.get_all(url, max_pages=20, timeout=90)
-        if res["status"] == 200:
-            role_rows = res.get("rows", [])
-            grants = {}
-            for r in role_rows:
-                rid = r.get("roleid")
-                for g in (r.get("roleprivileges_association") or []):
-                    pid = g.get(field)
-                    if rid and pid:
-                        grants.setdefault(rid, []).append((pid, g.get("privilegedepthmask")))
-            return role_rows, grants, ""
-        last_err = _err(res, "roles?$expand=roleprivileges_association (field '%s')" % field)
-    return None, {}, last_err
+    res = ctx.http.get(api(ctx.base_url,
+                          "roles(%s)/Microsoft.Dynamics.CRM.RetrieveRolePrivilegesRole()"
+                          % roleid), timeout=60)
+    if res["status"] != 200 or not isinstance(res["body"], dict):
+        return None, _err(res, "RetrieveRolePrivilegesRole for role %s" % roleid)
+    return res["body"].get("RolePrivileges", []) or [], ""
 
 
 def build_access_map(ctx, entity, rights):
@@ -149,53 +136,48 @@ def build_access_map(ctx, entity, rights):
           ", ".join(sorted(p["name"] for p in matched_privs))))
     priv_name_by_id = {p["privilegeid"]: p["name"] for p in matched_privs}
 
-    role_rows_raw = None
-    rp_rows, err = fetch_all(ctx, "roleprivileges",
-                             ["_roleid_value", "_privilegeid_value", "privilegedepthmask"],
-                             query="$filter=%s" % odata_or("_privilegeid_value",
-                                                           list(priv_name_by_id), quoted=False))
+    role_rows_raw, err = fetch_all(ctx, "roles", ["roleid", "name", "_businessunitid_value"])
+    if role_rows_raw is None:
+        notes.append(err)
+        return [], [], notes
+    print("    checking %d role(s) for a matching privilege ..." % len(role_rows_raw))
+
     role_grants = {}
-    if rp_rows is None:
-        # roleprivileges is not a directly-queryable top-level collection in every
-        # Dataverse version (and the FK field it stores the privilege under isn't
-        # guaranteed to be a true lookup either). Read it through roles(...)?$expand=...
-        # instead -- also the more efficient path in general, since an org typically has
-        # far fewer roles than roleprivileges rows.
-        print("    roleprivileges collection not directly queryable (%s) -- falling back "
-              "to roles?$expand=roleprivileges_association" % err)
-        role_rows_raw, expand_grants, ferr = fetch_role_grants_via_expand(
-            ctx, list(priv_name_by_id))
-        if role_rows_raw is None:
-            notes.append(err)
-            notes.append(ferr)
-            return [], [], notes
-        for rid, pairs in expand_grants.items():
-            for pid, depth in pairs:
-                role_grants.setdefault(rid, {})[priv_name_by_id.get(pid, pid)] = depth
-    else:
-        print("    %d roleprivilege(s) grant one of these" % len(rp_rows))
+    checked, failed = 0, 0
+    for role in role_rows_raw:
+        rid = role.get("roleid")
+        if not rid:
+            continue
+        rp_rows, rerr = fetch_role_privileges(ctx, rid)
+        checked += 1
+        if rp_rows is None:
+            failed += 1
+            if failed <= 3:  # one is enough to diagnose; avoid flooding notes for every role
+                notes.append(rerr)
+            continue
         for rp in rp_rows:
-            rid = rp.get("_roleid_value")
-            pid = rp.get("_privilegeid_value")
-            if not rid or pid not in priv_name_by_id:
+            name = rp.get("PrivilegeName")
+            pid = rp.get("PrivilegeId")
+            if name and name not in priv_name_by_id.values():
+                # Some versions return the name directly; match it the same way the
+                # initial privileges-table scan did, independent of PrivilegeId.
+                if not (name.lower().startswith(wanted_prefixes)
+                       and name.lower().endswith(entity_l)):
+                    continue
+                matched_name = name
+            elif pid in priv_name_by_id:
+                matched_name = priv_name_by_id[pid]
+            else:
                 continue
-            role_grants.setdefault(rid, {})[priv_name_by_id[pid]] = rp.get("privilegedepthmask")
+            role_grants.setdefault(rid, {})[matched_name] = rp.get("Depth")
+    if failed:
+        notes.append("RetrieveRolePrivilegesRole failed for %d of %d role(s) checked "
+                     "(see the sample error(s) above); those roles' access could not be "
+                     "determined, which may understate the true reach." % (failed, checked))
 
     if not role_grants:
         notes.append("Matched privileges exist, but no role currently grants any of them.")
         return [], [], notes
-
-    role_ids = list(role_grants)
-    if role_rows_raw is None:
-        # Top-level roleprivileges worked, so we only have role ids so far, not names --
-        # one more fetch to resolve them. (If the $expand fallback ran instead, it
-        # already returned full role rows for every role in the org; no extra fetch.)
-        role_rows_raw, err = fetch_all(ctx, "roles", ["roleid", "name", "_businessunitid_value"],
-                                       query="$filter=%s" % odata_or("roleid", role_ids,
-                                                                     quoted=False))
-        if role_rows_raw is None:
-            notes.append(err + " -- role names/business units unavailable; roleid shown instead")
-            role_rows_raw = [{"roleid": rid} for rid in role_ids]
     role_by_id = {r["roleid"]: r for r in role_rows_raw if r.get("roleid")}
 
     role_out, user_out = [], []

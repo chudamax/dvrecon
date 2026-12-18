@@ -510,6 +510,19 @@ class Handler(BaseHTTPRequestHandler):
             return self._send(200, {"value": [{"name": "Integration Service", "roleid": "r-2"}]})
 
         # Reverse direction (dv_access_check.py): given a ROLE, who holds it.
+        m = re.match(r"roles\(([^)]+)\)/Microsoft\.Dynamics\.CRM\.RetrieveRolePrivilegesRole\(\)",
+                    rest)
+        if m:
+            grants = {
+                "r-1": [{"PrivilegeId": "p-11", "PrivilegeName": "prvReadcontoso_paymentmandate",
+                        "Depth": 8}],
+                "r-2": [{"PrivilegeId": "p-11", "PrivilegeName": "prvReadcontoso_paymentmandate",
+                        "Depth": 2}],
+                "r-3": [{"PrivilegeId": "p-11", "PrivilegeName": "prvReadcontoso_paymentmandate",
+                        "Depth": 1}],
+            }
+            return self._send(200, {"RolePrivileges": grants.get(m.group(1), [])})
+
         m = re.match(r"roles\(([^)]+)\)/systemuserroles_association", rest)
         if m:
             direct = {"r-1": [{"fullname": "Dana Admin", "domainname": "CONTOSO\\dadmin",
