@@ -221,7 +221,11 @@ ROUTES = {
         {"name": "Salesperson", "roleid": "r-3", "_businessunitid_value": "bu-2"}]),
     "privileges": lambda q: collection([
         {"name": "prvReadAccount", "privilegeid": "p-1", "accessright": 1},
-        {"name": "prvActOnBehalfOfAnotherUser", "privilegeid": "p-2", "accessright": 1}]),
+        {"name": "prvActOnBehalfOfAnotherUser", "privilegeid": "p-2", "accessright": 1},
+        # matching name only -- roleprivileges stays in DENIED below (an existing,
+        # separate misconfig-exposure test), so dv_access_check.py's handling of that
+        # denial is what this row exercises.
+        {"name": "prvReadcontoso_paymentmandate", "privilegeid": "p-11"}]),
     "publishers": lambda q: collection([
         {"uniquename": "contosoltd", "customizationprefix": "contoso"}]),
     "workflows": lambda q: collection([
@@ -504,6 +508,26 @@ class Handler(BaseHTTPRequestHandler):
 
         if re.match(r"systemusers\([^)]+\)/systemuserroles_association", rest):
             return self._send(200, {"value": [{"name": "Integration Service", "roleid": "r-2"}]})
+
+        # Reverse direction (dv_access_check.py): given a ROLE, who holds it.
+        m = re.match(r"roles\(([^)]+)\)/systemuserroles_association", rest)
+        if m:
+            direct = {"r-1": [{"fullname": "Dana Admin", "domainname": "CONTOSO\\dadmin",
+                               "systemuserid": VICTIM}], "r-2": [], "r-3": []}
+            return self._send(200, {"value": direct.get(m.group(1), [])})
+        m = re.match(r"roles\(([^)]+)\)/teamroles_association", rest)
+        if m:
+            teams = {"r-1": [], "r-2": [{"teamid": "team-1", "name": "Integration Services Team"}],
+                     "r-3": [{"teamid": "team-1", "name": "Integration Services Team"}]}
+            return self._send(200, {"value": teams.get(m.group(1), [])})
+        m = re.match(r"teams\(([^)]+)\)/teammembership_association", rest)
+        if m:
+            members = {"team-1": [
+                {"fullname": "Assessment Account", "domainname": "CONTOSO\\svc_assess",
+                 "systemuserid": ME},
+                {"fullname": "Dana Admin", "domainname": "CONTOSO\\dadmin",
+                 "systemuserid": VICTIM}]}
+            return self._send(200, {"value": members.get(m.group(1), [])})
 
         base = rest.split("?")[0].split("(")[0]
 

@@ -491,6 +491,9 @@ PAGES = [
     ("assemblies_map", "report_assemblies_map.html", "Assembly map",
      "What each plug-in assembly implements, and how to run it: Custom API bindings, "
      "automatic triggers, workflow activities.", "Phase 4"),
+    ("access",    "report_access.html",    "Table access",
+     "Every role, user and team that can reach one table -- the reverse of the identity "
+     "check: given a table, who else can touch it.", "Phase 2"),
     ("surface",   "report_surface.html",   "Surface",
      "Legacy endpoints, sibling organisations and the anonymous baseline.",
      "Phase 7"),
