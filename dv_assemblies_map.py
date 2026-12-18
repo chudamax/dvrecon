@@ -42,10 +42,22 @@ OUTPUT (in --out-dir)
                                   stage, mode, impersonation, images -- the
                                   detail the Types sheet summarises
 
+By default, this script shows only CUSTOM assemblies, plug-in types and Custom
+APIs: those with ismanaged=False, Dataverse's own definition of "unmanaged",
+i.e. built directly in this environment rather than arrived packaged in any
+managed solution (the org's own or a third party's). Plug-in assemblies are not
+a Microsoft-shipped registry to begin with -- the platform's own logic is not
+rows in this table at all -- so this narrows an already-custom table further,
+to "not from any packaged solution". Pass --no-custom-only to also see managed
+ones. If a table does not expose ismanaged at all, that table is shown
+unfiltered regardless, with a note explaining why.
+
 EXAMPLES
   python3 dv_assemblies_map.py --base-url https://host/Org --cookie-file s.cookie
   python3 dv_assemblies_map.py --base-url https://host/Org --cookie-file s.cookie \\
       --html --export
+  python3 dv_assemblies_map.py --base-url https://host/Org --cookie-file s.cookie \\
+      --no-custom-only --html
 """
 
 import argparse
@@ -81,12 +93,35 @@ def _batched(ids, batch=40):
 
 
 def fetch_table(ctx, table, fields, query="", label=None, max_pages=10):
-    """get_with_select, returning (rows or None, note). None means UNDETERMINED."""
-    res, _ = get_with_select(ctx.http, ctx.base_url, table, fields, query=query,
-                             max_pages=max_pages, timeout=120)
+    """
+    get_with_select, returning (rows or None, note, fields_used). None for rows
+    means UNDETERMINED. fields_used lets a caller tell whether an optional
+    column it asked for (e.g. "ismanaged") actually survived, versus being
+    silently dropped because this server does not recognise it.
+    """
+    res, used = get_with_select(ctx.http, ctx.base_url, table, fields, query=query,
+                                max_pages=max_pages, timeout=120)
     if res["status"] != 200:
-        return None, "%s: %s" % (label or table, status_word(res))
-    return res.get("rows", []), ""
+        return None, "%s: %s" % (label or table, status_word(res)), used
+    return res.get("rows", []), "", used
+
+
+def filter_unmanaged(rows, used_fields, label, notes, active):
+    """
+    When --custom-only is active, keeps only rows with ismanaged == False.
+    If this server did not expose "ismanaged" on this table at all, the
+    filter cannot be applied -- that is recorded as a limitation and every row
+    is kept (fail open to "show everything", not to an empty, misleadingly
+    "clean" result).
+    """
+    if not active:
+        return rows
+    if "ismanaged" not in used_fields:
+        notes.append("Custom-only filtering is active by default, but this server does not expose "
+                     "%s.ismanaged, so it could not be filtered -- showing all of them"
+                     % label)
+        return rows
+    return [r for r in rows if r.get("ismanaged") is False]
 
 
 def fetch_by_id_batched(ctx, table, id_field, ids, fields, label=None):
@@ -120,16 +155,17 @@ def fetch_custom_apis_with_type(ctx):
     not recognise it -- recorded here as a limitation rather than a crash.
     """
     fields = ["customapiid", "uniquename", "name", "isfunction", "executeprivilegename",
-             "bindingtype", "boundentitylogicalname", "isprivate", "_plugintypeid_value"]
+             "bindingtype", "boundentitylogicalname", "isprivate", "_plugintypeid_value",
+             "ismanaged"]
     res, used = get_with_select(ctx.http, ctx.base_url, "customapis", fields, max_pages=5)
     if res["status"] != 200:
-        return None, [], "customapis: %s" % status_word(res)
+        return None, [], "customapis: %s" % status_word(res), used
     rows = res.get("rows", [])
     note = ("" if "_plugintypeid_value" in used else
            "customapis was readable, but this server did not recognise the plugin-type lookup "
            "column, so Custom APIs could not be matched to the plug-in types that implement "
            "them (CustomApiNames below will be empty even where one exists)")
-    return rows, rows, note
+    return rows, rows, note, used
 
 
 def fetch_classic_workflow_text(ctx, limit=500):
@@ -184,26 +220,40 @@ def build_map(ctx, args):
     with a gap in it.
     """
     notes = []
+    custom_only = bool(getattr(args, "custom_only", False))
 
-    asm_rows, err = fetch_table(ctx, "pluginassemblies",
-                                ["pluginassemblyid", "name", "version", "isolationmode",
-                                 "sourcetype", "publickeytoken", "description"],
-                                query="$top=%d" % (args.limit or 500))
+    asm_rows, err, asm_used = fetch_table(
+        ctx, "pluginassemblies",
+        ["pluginassemblyid", "name", "version", "isolationmode", "sourcetype",
+         "publickeytoken", "description", "ismanaged"],
+        query="$top=%d" % (args.limit or 500))
     if asm_rows is None:
         notes.append(err)
         return [], [], [], notes, None
+    # Always keep the full, unfiltered map for name lookups, so a plug-in type whose
+    # assembly was excluded by --custom-only (or that was itself later filtered below)
+    # still resolves to a real assembly name instead of a bare GUID.
     asm_by_id = {a["pluginassemblyid"]: a for a in asm_rows if a.get("pluginassemblyid")}
     print("    %d plug-in assembly(ies) readable" % len(asm_rows))
+    asm_rows_out = filter_unmanaged(asm_rows, asm_used, "pluginassemblies", notes, custom_only)
 
-    pt_rows, err = fetch_table(ctx, "plugintypes",
-                               ["plugintypeid", "typename", "friendlyname",
-                                "_pluginassemblyid_value", "isworkflowactivity",
-                                "workflowactivitygroupname"],
-                               query="$top=%d" % (args.limit or 2000))
+    pt_rows, err, pt_used = fetch_table(
+        ctx, "plugintypes",
+        ["plugintypeid", "typename", "friendlyname", "_pluginassemblyid_value",
+         "isworkflowactivity", "workflowactivitygroupname", "ismanaged"],
+        query="$top=%d" % (args.limit or 2000))
     if pt_rows is None:
         notes.append(err)
         pt_rows = []
     print("    %d plug-in type(s) (class) readable" % len(pt_rows))
+    full_type_count_by_asm = {}
+    for p in pt_rows:
+        a = p.get("_pluginassemblyid_value")
+        if a:
+            full_type_count_by_asm[a] = full_type_count_by_asm.get(a, 0) + 1
+    pt_rows = filter_unmanaged(pt_rows, pt_used, "plugintypes", notes, custom_only)
+    if custom_only:
+        print("    %d plug-in type(s) remain after --custom-only" % len(pt_rows))
     pt_ids = [p["plugintypeid"] for p in pt_rows if p.get("plugintypeid")]
 
     steps, err = fetch_by_id_batched(ctx, "sdkmessageprocessingsteps", "_plugintypeid_value",
@@ -221,7 +271,7 @@ def build_map(ctx, args):
     for s in steps:
         steps_by_type.setdefault(s.get("_plugintypeid_value"), []).append(s)
 
-    msg_rows, err = fetch_table(ctx, "sdkmessages", ["sdkmessageid", "name"])
+    msg_rows, err, _ = fetch_table(ctx, "sdkmessages", ["sdkmessageid", "name"])
     if msg_rows is None:
         notes.append(err)
         msg_rows = []
@@ -255,12 +305,13 @@ def build_map(ctx, args):
     for img in images:
         images_by_step.setdefault(img.get("_sdkmessageprocessingstepid_value"), []).append(img)
 
-    capi_rows, _, capi_note = fetch_custom_apis_with_type(ctx)
+    capi_rows, _, capi_note, capi_used = fetch_custom_apis_with_type(ctx)
     if capi_rows is None:
         notes.append(capi_note)
         capi_rows = []
     elif capi_note:
         notes.append(capi_note)
+    capi_rows = filter_unmanaged(capi_rows, capi_used, "customapis", notes, custom_only)
     capi_by_type = {}
     for c in capi_rows:
         pid = c.get("_plugintypeid_value")
@@ -429,34 +480,35 @@ def build_map(ctx, args):
         })
 
     # ---- assembly-level rollup ----------------------------------------------
+    # Only assemblies that survived the --custom-only filter (or all of them, if it is
+    # off) get a row; counts still come from counts_by_asm, which was built from the
+    # already-filtered plug-in types above.
     asm_out = []
-    for aid, a in asm_by_id.items():
+    for a in asm_rows_out:
+        aid = a.get("pluginassemblyid")
         c = counts_by_asm.get(aid, {"types": 0, "capi": 0, "trigger": 0, "wfact": 0, "unreg": 0})
         iso = a.get("isolationmode")
         iso_label = ISOLATION_LABELS.get(iso, str(iso) if iso is not None else "")
         file_path = locate_existing_export(ctx, a.get("name") or "")
-        note = ""
+        notes_for_asm = []
         if iso == 1:
-            note = "runs outside the sandbox -- full-trust code, confirm this is intentional"
+            notes_for_asm.append("runs outside the sandbox -- full-trust code, confirm this "
+                                 "is intentional")
+        if c["types"] == 0:
+            if custom_only and full_type_count_by_asm.get(aid, 0) > 0:
+                notes_for_asm.append("all %d plug-in type(s) in this assembly are managed and "
+                                     "excluded by --custom-only"
+                                     % full_type_count_by_asm[aid])
+            else:
+                notes_for_asm.append("no plug-in type is registered under this assembly")
         asm_out.append({"Assembly": a.get("name") or "", "AssemblyId": aid,
                         "Version": a.get("version") or "", "IsolationMode": iso_label,
                         "SourceType": a.get("sourcetype") if a.get("sourcetype") is not None
                         else "", "TypeCount": c["types"], "CustomApiTypeCount": c["capi"],
                         "TriggerTypeCount": c["trigger"],
                         "WorkflowActivityTypeCount": c["wfact"],
-                        "UnregisteredTypeCount": c["unreg"], "File": file_path, "Note": note})
-    # An assembly with zero readable plug-in types still gets a row.
-    seen = {r["AssemblyId"] for r in asm_out}
-    for aid, a in asm_by_id.items():
-        if aid not in seen:
-            asm_out.append({"Assembly": a.get("name") or "", "AssemblyId": aid,
-                            "Version": a.get("version") or "",
-                            "IsolationMode": ISOLATION_LABELS.get(a.get("isolationmode"), ""),
-                            "SourceType": a.get("sourcetype") or "", "TypeCount": 0,
-                            "CustomApiTypeCount": 0, "TriggerTypeCount": 0,
-                            "WorkflowActivityTypeCount": 0, "UnregisteredTypeCount": 0,
-                            "File": locate_existing_export(ctx, a.get("name") or ""),
-                            "Note": "no plug-in type is registered under this assembly"})
+                        "UnregisteredTypeCount": c["unreg"], "File": file_path,
+                        "Note": "; ".join(notes_for_asm)})
 
     return asm_out, type_rows, step_rows, notes, identity
 
@@ -472,12 +524,22 @@ def main():
                          "generation for Custom-API-backed types (fewer requests)")
     ap.add_argument("--no-workflow-scan", action="store_true",
                     help="Skip the classic-workflow xaml cross-reference")
+    ap.add_argument("--no-custom-only", action="store_true",
+                    help="Also show MANAGED assemblies, plug-in types and Custom APIs -- by "
+                         "default (without this flag) only ismanaged=False rows are shown "
+                         "(authored directly in this environment, Dataverse's own definition "
+                         "of unmanaged/customization), excluding anything that arrived "
+                         "packaged in a managed solution, the org's own or a third party's. "
+                         "If a table does not expose ismanaged, that table is left unfiltered "
+                         "either way, with a note saying so; registered steps are always "
+                         "shown in full for whatever types are in scope.")
     ap.add_argument("--export", action="store_true",
                     help="Also export (to <out-dir>/assemblies/) any assembly that was not "
                          "already exported by an earlier dv_sources_check.py or "
                          "dv_actions_check.py/dv_functions_check.py --export-dll run in this "
                          "--out-dir")
     args = ap.parse_args()
+    args.custom_only = not args.no_custom_only   # custom-only is the default; this is the opt-out
 
     ctx = setup(args, "Dataverse assembly-to-functionality map")
     print("\n[*] Reading plug-in registration: assemblies, types, steps, images, Custom APIs ...")
@@ -509,7 +571,9 @@ def main():
     print("\n" + "=" * 78)
     print("SUMMARY")
     print("=" * 78)
-    print("  %d assembly(ies), %d plug-in type(s)" % (len(asm_rows), len(type_rows)))
+    print("  %d assembly(ies), %d plug-in type(s)  [%s]"
+          % (len(asm_rows), len(type_rows),
+             "custom only" if args.custom_only else "custom + managed (--no-custom-only)"))
     print("      %-24s %d" % ("Callable (Custom API):", len(callable_types)))
     print("      %-24s %d" % ("Automatic trigger:", len(trigger_types)))
     print("      %-24s %d" % ("Workflow activity:", len(wfact_types)))
@@ -529,6 +593,10 @@ def main():
         rep.meta("Identity", (identity or {}).get("FullName") or "not resolved")
         rep.meta("Assemblies", len(asm_rows))
         rep.meta("Plug-in types", len(type_rows))
+        rep.meta("Scope", ("Custom only (ismanaged=False): managed components excluded "
+                           "wherever this server exposes ismanaged -- pass --no-custom-only "
+                           "to include them") if args.custom_only else
+                 "All (custom + managed) -- --no-custom-only was passed")
 
         rep.kpi("Assemblies", len(asm_rows))
         rep.kpi("Types", len(type_rows))

@@ -245,15 +245,15 @@ ROUTES = {
         {"uniquename": "contoso_ResetCustomerPortalPassword", "name": "Reset Portal Password",
          "isfunction": False, "executeprivilegename": None, "bindingtype": 0,
          "boundentitylogicalname": None, "isprivate": False,
-         "customapiid": "capi-1", "_plugintypeid_value": "pt-1"},
+         "customapiid": "capi-1", "_plugintypeid_value": "pt-1", "ismanaged": False},
         {"uniquename": "contoso_GetIntegrationSettings", "name": "Get Integration Settings",
          "isfunction": True, "executeprivilegename": "prvReadcontoso_integrationconfig",
          "bindingtype": 0, "boundentitylogicalname": None, "isprivate": False,
-         "customapiid": "capi-2", "_plugintypeid_value": "pt-1"},
+         "customapiid": "capi-2", "_plugintypeid_value": "pt-1", "ismanaged": False},
         {"uniquename": "contoso_LookupDossier", "name": "Lookup Dossier",
          "isfunction": True, "executeprivilegename": "prvContosoLookupDossier",
          "bindingtype": 0, "boundentitylogicalname": None, "isprivate": False,
-         "customapiid": "capi-3"}]),  # deliberately no _plugintypeid_value: tests the
+         "customapiid": "capi-3", "ismanaged": False}]),  # no _plugintypeid_value: tests the
                                       # "Custom API declares no implementing type" path
 
     # --- plug-in registration chain: operation -> C# -> assembly ---
@@ -288,15 +288,18 @@ ROUTES = {
     "plugintypes": lambda q: collection([
         {"plugintypeid": "pt-1", "typename": "Contoso.Crm.Plugins.MandateSync",
          "friendlyname": "Mandate Sync", "assemblyname": "Contoso.Crm.Plugins",
-         "version": "1.4.0.0", "_pluginassemblyid_value": "pa-1", "isworkflowactivity": False},
+         "version": "1.4.0.0", "_pluginassemblyid_value": "pa-1", "isworkflowactivity": False,
+         "ismanaged": False},
         # a classic-workflow activity, same assembly, referenced from wf-1's xaml below
         {"plugintypeid": "pt-2", "typename": "Contoso.Crm.Plugins.DossierExpiryCheck",
          "friendlyname": "Dossier Expiry Check", "assemblyname": "Contoso.Crm.Plugins",
-         "version": "1.4.0.0", "_pluginassemblyid_value": "pa-1", "isworkflowactivity": True},
+         "version": "1.4.0.0", "_pluginassemblyid_value": "pa-1", "isworkflowactivity": True,
+         "ismanaged": False},
         # registered against nothing this script enumerates: dead code or missed step type
         {"plugintypeid": "pt-3", "typename": "Contoso.Crm.Legacy.UnusedHandler",
          "friendlyname": "Unused Handler", "assemblyname": "Contoso.Crm.Legacy",
-         "version": "0.9.0", "_pluginassemblyid_value": "pa-2", "isworkflowactivity": False}]),
+         "version": "0.9.0", "_pluginassemblyid_value": "pa-2", "isworkflowactivity": False,
+         "ismanaged": True}]),
 
     # --- deliberately exposed sensitive tables ---
     "secureconfigurations": lambda q: collection([
@@ -370,9 +373,11 @@ ROUTES = {
          "description": "Integration plug-ins"})),
     "pluginassemblies": lambda q: collection([
         {"pluginassemblyid": "pa-1", "name": "Contoso.Crm.Plugins", "version": "1.4.0.0",
-         "isolationmode": 2, "publickeytoken": "a1b2c3d4e5f60718", "sourcetype": 0},
+         "isolationmode": 2, "publickeytoken": "a1b2c3d4e5f60718", "sourcetype": 0,
+         "ismanaged": False},
+        # arrived in a managed (third-party/ISV) solution -- excluded by --custom-only
         {"pluginassemblyid": "pa-2", "name": "Contoso.Crm.Legacy", "version": "0.9.0",
-         "isolationmode": 1, "publickeytoken": "", "sourcetype": 0}]),
+         "isolationmode": 1, "publickeytoken": "", "sourcetype": 0, "ismanaged": True}]),
     "pluginassemblies(pa-2)": lambda q: (200, {"pluginassemblyid": "pa-2",
         "name": "Contoso.Crm.Legacy", "version": "0.9.0", "isolationmode": 1,
         "publickeytoken": "", "sourcetype": 0}),
