@@ -218,7 +218,8 @@ ROUTES = {
     "roles": lambda q: collection([
         {"name": "System Administrator", "roleid": "r-1", "_businessunitid_value": "bu-1"},
         {"name": "Integration Service", "roleid": "r-2", "_businessunitid_value": "bu-1"},
-        {"name": "Salesperson", "roleid": "r-3", "_businessunitid_value": "bu-2"}]),
+        {"name": "Salesperson", "roleid": "r-3", "_businessunitid_value": "bu-2"},
+        {"name": "Salesperson", "roleid": "r-4", "_businessunitid_value": "bu-3"}]),
     "privileges": lambda q: collection([
         {"name": "prvReadAccount", "privilegeid": "p-1", "accessright": 1},
         {"name": "prvActOnBehalfOfAnotherUser", "privilegeid": "p-2", "accessright": 1},
@@ -526,12 +527,14 @@ class Handler(BaseHTTPRequestHandler):
         m = re.match(r"roles\(([^)]+)\)/systemuserroles_association", rest)
         if m:
             direct = {"r-1": [{"fullname": "Dana Admin", "domainname": "CONTOSO\\dadmin",
-                               "systemuserid": VICTIM}], "r-2": [], "r-3": []}
+                               "systemuserid": VICTIM}], "r-2": [], "r-3": [],
+                      "r-4": [{"fullname": "Sam Sales", "domainname": "CONTOSO\\ssales",
+                               "systemuserid": "u-sales-bu3"}]}
             return self._send(200, {"value": direct.get(m.group(1), [])})
         m = re.match(r"roles\(([^)]+)\)/teamroles_association", rest)
         if m:
             teams = {"r-1": [], "r-2": [{"teamid": "team-1", "name": "Integration Services Team"}],
-                     "r-3": [{"teamid": "team-1", "name": "Integration Services Team"}]}
+                     "r-3": [{"teamid": "team-1", "name": "Integration Services Team"}], "r-4": []}
             return self._send(200, {"value": teams.get(m.group(1), [])})
         m = re.match(r"teams\(([^)]+)\)/teammembership_association", rest)
         if m:

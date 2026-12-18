@@ -52,6 +52,7 @@ EXAMPLES
 """
 
 import argparse
+import time
 
 from dvcommon import (add_common_args, setup, finish, write_csv, write_json, status_word,
                       error_message, api, get_with_select, emit_report, report_page)
@@ -114,7 +115,7 @@ def fetch_role_privileges(ctx, roleid):
     return res["body"].get("RolePrivileges", []) or [], ""
 
 
-def build_access_map(ctx, entity, rights):
+def build_access_map(ctx, entity, rights, dedup_roles=True):
     """Returns (role_rows, user_rows, notes)."""
     notes = []
 
@@ -140,16 +141,44 @@ def build_access_map(ctx, entity, rights):
     if role_rows_raw is None:
         notes.append(err)
         return [], [], notes
-    print("    checking %d role(s) for a matching privilege ..." % len(role_rows_raw))
 
-    role_grants = {}
+    # A named security role is copied into EVERY business unit in Dataverse, so a modest
+    # number of actually-distinct roles routinely explodes into thousands of rows here --
+    # seen directly in testing (one real org: ~30 names, 8690 role rows). Checking every
+    # one individually is both slow and, past a certain size, likely to run into rate
+    # limiting. By default this checks the privilege set of ONE representative per NAME
+    # and applies that result to every business-unit copy of it -- an approximation that
+    # breaks only if a role's privileges were deliberately customised per-business-unit
+    # after Dataverse's initial copy, which --no-dedup-roles checks for exhaustively.
+    by_name = {}
+    for r in role_rows_raw:
+        if r.get("roleid") and r.get("name"):
+            by_name.setdefault(r["name"], []).append(r)
+    to_check = role_rows_raw if not dedup_roles else [names[0] for names in by_name.values()]
+    if dedup_roles and len(to_check) < len(role_rows_raw):
+        print("    %d role row(s) are %d distinct name(s) (each name copied per business "
+              "unit) -- checking one representative per name (--no-dedup-roles for every "
+              "copy individually)" % (len(role_rows_raw), len(to_check)))
+    else:
+        print("    checking %d role(s) for a matching privilege ..." % len(to_check))
+
+    grants_by_name = {}
     checked, failed = 0, 0
-    for role in role_rows_raw:
+    total = len(to_check)
+    started = time.time()
+    progress_every = max(1, total // 20)  # ~20 updates regardless of size
+    for role in to_check:
         rid = role.get("roleid")
         if not rid:
             continue
         rp_rows, rerr = fetch_role_privileges(ctx, rid)
         checked += 1
+        if checked % progress_every == 0 or checked == total:
+            elapsed = time.time() - started
+            rate = checked / elapsed if elapsed > 0 else 0
+            remaining = (total - checked) / rate if rate > 0 else 0
+            print("        %d/%d checked (%.1f/s, ~%ds remaining)"
+                  % (checked, total, rate, remaining))
         if rp_rows is None:
             failed += 1
             if failed <= 3:  # one is enough to diagnose; avoid flooding notes for every role
@@ -169,15 +198,26 @@ def build_access_map(ctx, entity, rights):
                 matched_name = priv_name_by_id[pid]
             else:
                 continue
-            role_grants.setdefault(rid, {})[matched_name] = rp.get("Depth")
+            key = role.get("name") if dedup_roles else rid
+            grants_by_name.setdefault(key, {})[matched_name] = rp.get("Depth")
     if failed:
         notes.append("RetrieveRolePrivilegesRole failed for %d of %d role(s) checked "
                      "(see the sample error(s) above); those roles' access could not be "
                      "determined, which may understate the true reach." % (failed, checked))
 
-    if not role_grants:
+    if not grants_by_name:
         notes.append("Matched privileges exist, but no role currently grants any of them.")
         return [], [], notes
+
+    # Expand back out to every actual role id (every business-unit copy, if deduped) --
+    # the privilege check above was per NAME, but who holds each copy is still per id.
+    role_grants = {}
+    if dedup_roles:
+        for name, grants in grants_by_name.items():
+            for r in by_name.get(name, []):
+                role_grants[r["roleid"]] = grants
+    else:
+        role_grants = grants_by_name
     role_by_id = {r["roleid"]: r for r in role_rows_raw if r.get("roleid")}
 
     role_out, user_out = [], []
@@ -255,12 +295,17 @@ def main():
     ap.add_argument("--rights", metavar="R1,R2", default=",".join(DEFAULT_RIGHTS),
                     help="Rights to resolve, comma-separated (default: %s)"
                          % ",".join(DEFAULT_RIGHTS))
+    ap.add_argument("--no-dedup-roles", action="store_true",
+                    help="Check every business-unit copy of every role individually "
+                         "instead of one representative per role name (slower, but "
+                         "exhaustive if a role's privileges were customised per-BU)")
     args = ap.parse_args()
     rights = [r.strip() for r in args.rights.split(",") if r.strip()]
 
     ctx = setup(args, "Dataverse table access resolver")
     print("\n[*] Resolving who can reach '%s' for rights: %s" % (args.entity, ", ".join(rights)))
-    role_rows, user_rows, notes = build_access_map(ctx, args.entity, rights)
+    role_rows, user_rows, notes = build_access_map(ctx, args.entity, rights,
+                                                    dedup_roles=not args.no_dedup_roles)
 
     write_csv(role_rows, ctx.path("access_roles.csv"), ROLE_COLUMNS)
     write_csv(user_rows, ctx.path("access_users.csv"), USER_COLUMNS)
