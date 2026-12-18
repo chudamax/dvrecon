@@ -107,7 +107,30 @@ def build_access_map(ctx, entity, rights):
                              ["_roleid_value", "_privilegeid_value", "privilegedepthmask"],
                              query="$filter=%s" % odata_or("_privilegeid_value",
                                                            list(priv_name_by_id), quoted=False))
-    if rp_rows is None:
+    if rp_rows is None and "404" in err:
+        # roleprivileges is not a directly-queryable top-level collection in every
+        # Dataverse version -- Microsoft's own documented pattern reads it through the
+        # relationship instead. There are at most a handful of matched privileges, so
+        # querying from that side (one call each) is cheap and avoids paging every role
+        # in the organisation just to find the ones that matter.
+        print("    roleprivileges collection not directly queryable (%s) -- falling back "
+              "to privileges(<id>)/roleprivileges_association" % err)
+        rp_rows = []
+        fallback_failed = False
+        for pid, pname in priv_name_by_id.items():
+            rows, perr = fetch_related(ctx, "privileges", pid, "roleprivileges_association",
+                                       ["_roleid_value", "privilegedepthmask"],
+                                       "roleprivileges_association for '%s'" % pname)
+            if rows is None:
+                notes.append(perr)
+                fallback_failed = True
+                continue
+            for r in rows:
+                r["_privilegeid_value"] = pid
+            rp_rows.extend(rows)
+        if fallback_failed and not rp_rows:
+            return [], [], notes
+    elif rp_rows is None:
         notes.append(err)
         return [], [], notes
     print("    %d roleprivilege(s) grant one of these" % len(rp_rows))
