@@ -334,8 +334,8 @@ def main():
 
         python3 dvreports.py --base-url https://host/Org --cookie-file session.cookie
 
-    Writes reports_inventory.csv and reports_inventory.json to --out-dir, and with
-    --html a self-contained report_reports.html. To also
+    Writes reports_inventory.csv and reports_inventory.json to --out-dir, and, unless
+    --no-html is given, a self-contained report_reports.html. To also
     recover the RDL files and scan them for credentials, use
     dv_sources_check.py --only reports, which produces the same inventory.
     """
@@ -346,7 +346,11 @@ def main():
                     help="Reports to read (default: 200; 0 = no cap)")
     ap.add_argument("--no-report-access", action="store_true",
                     help="Skip the per-report RetrievePrincipalAccess calls")
+    ap.add_argument("--no-html", action="store_true",
+                    help="CSV and JSON only. This script writes report_reports.html by "
+                         "default (--html is accepted for consistency and is the default)")
     args = ap.parse_args()
+    args.html = not args.no_html   # on by default here, unlike the other scripts
 
     ctx = setup(args, "Dataverse report inventory")
     # Metadata only: bodybinary is the heavy column and is not needed here.
